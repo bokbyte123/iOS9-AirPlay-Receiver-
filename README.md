@@ -11,6 +11,7 @@
 - Ed25519 keypair được sinh một lần, tự kiểm tra chữ ký, lưu tại `/var/mobile/Library/airreceiver_key.bin` với mode `0600`; cùng public key được quảng bá trong cả mDNS TXT record và `/info`.
 - Log ghi toàn bộ bytes response `/info` dạng hex. Góc màn hình hiển thị mốc hiện hành và build ID.
 - `OPTIONS` trả danh sách method RTSP; request được log cùng `CSeq`, `Content-Type`, `Content-Length`, `Transport`, `Session`, `User-Agent` và stream/session ID (không ghi `Authorization`).
+- Legacy `POST /pair-setup` (raw Ed25519 public key) và hai pha `POST /pair-verify` (X25519, Ed25519, SHA-512, AES-CTR) được triển khai theo thứ tự byte/handshake của UxPlay, không dùng SRP hoặc PIN. Pair state nằm trong TCP connection.
 - Parser đọc header tăng dần tới 64 KiB, đọc đủ body nhị phân theo `Content-Length` (tối đa 1 MiB), giữ phần dư cho request tiếp theo trên keep-alive. Header/body bị từ chối có log độ dài và tối đa 64 byte đầu dạng hex.
 - HTTP/RTSP request lỗi được ghi nguyên nhân, trả status đúng protocol và không để `NSException` trong xử lý client làm thoát app.
 - `/var/mobile/airreceiver.log` lưu log. Chạm ba ngón hoặc nhấn giữ góc trên trái để mở 200 dòng gần nhất; overlay có `Xóa`, `Copy` và cuộn. Nút `Debug` cũ vẫn bật/tắt dòng log gần nhất.
@@ -19,11 +20,10 @@
 
 ## Chưa triển khai
 
-- `POST /pair-setup` và `/pair-verify` chưa triển khai. M1 chỉ cung cấp persistent Ed25519 identity; không khẳng định iPhone đã chấp nhận `/info` cho tới khi xuất hiện request `POST /pair-setup` trên thiết bị thật.
-- `POST /fp-setup` cần FairPlay v2/v3; hiện trả `501 Not Implemented`. Không tạo khóa/mã hóa giả và chưa có fallback features tự động: thay profile quảng bá không thể sửa handshake chưa có.
+- `POST /fp-setup` cần FairPlay v2/v3; hiện chưa triển khai và trả mã lỗi thay vì sinh phản hồi giả. Chưa có fallback features tự động: thay profile quảng bá không thể sửa handshake chưa có.
 - `SETUP`, `RECORD`, data socket và giải mã/display H.264 chưa có. Vì vậy không có log kích thước NAL, SPS/PPS hay decode error từ luồng thực.
 - Audio ALAC/AAC-ELD, đồng bộ audio/video, UIBackgroundModes, watchdog và LaunchDaemon chưa có. Chạy ứng dụng foreground; iOS có thể suspend khi chuyển nền.
-- Chưa xác minh được actual handshake, profile features hoặc video/audio trên iPad/iPhone; build xanh chỉ chứng minh compile/package, không chứng minh iPhone chấp nhận kết nối.
+- Chưa xác minh được actual handshake, profile features hoặc video/audio trên iPad/iPhone; CI có self-test client/server pairing nhưng không chứng minh iPhone chấp nhận kết nối.
 
 ## Build trên GitHub Actions
 
@@ -46,7 +46,7 @@ Nếu receiver không xuất hiện, xác nhận cả hai thiết bị cùng Wi-
 
 ## Chưa thực hiện
 
-- Pair-setup, pair-verify, FairPlay (`/fp-setup`) và xác thực để iPhone bắt đầu gửi hình.
+- FairPlay (`/fp-setup`) và xác thực iPhone thật để xác nhận cặp legacy pairing bắt đầu gửi hình.
 - SETUP/RECORD/TEARDOWN, data port, giải mã luồng H.264, hiển thị video và xử lý audio.
 - Chạy nền, watchdog và LaunchDaemon.
-- Chưa có thiết bị iOS 9/16.7 trong môi trường Codespaces để xác minh iPhone chấp nhận response `/info`; build CI không chứng minh thiết bị gửi `POST /pair-setup`.
+- Chưa có thiết bị iOS 9/16.7 trong môi trường Codespaces để xác minh iPhone chấp nhận response `/info`, gửi `POST /pair-setup` và hoàn tất `/pair-verify`.

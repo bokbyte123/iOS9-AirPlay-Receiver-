@@ -93,6 +93,10 @@ jobs:
           clang -I. -Wno-sign-compare tests/tweetnacl_selftest.c lib/crypto/tweetnacl.c \
             -o "$RUNNER_TEMP/tweetnacl-selftest"
           "$RUNNER_TEMP/tweetnacl-selftest"
+          clang -fobjc-arc -I. -Wno-sign-compare tests/pairing_selftest.m \
+            src/AirPlayPairingSession.m lib/crypto/tweetnacl.c -framework Foundation \
+            -o "$RUNNER_TEMP/pairing-selftest"
+          "$RUNNER_TEMP/pairing-selftest"
           BUILD_ID="$(git rev-parse --short=7 "$GITHUB_SHA")"
           printf '#ifndef AIRRECEIVER_BUILD_H\n#define AIRRECEIVER_BUILD_H\n#define AIRRECEIVER_BUILD_ID "%s"\n#endif\n' \
             "$BUILD_ID" > src/AirReceiverBuild.h
@@ -109,11 +113,13 @@ jobs:
           BINARY="$CHECK_DIR/Applications/AirReceiver9.app/AirReceiver9"
           test -x "$BINARY"
           strings "$BINARY" | grep -Fx "$BUILD_ID"
-          strings "$BINARY" | grep -F 'M1 | build'
+          strings "$BINARY" | grep -F 'M2 | build'
           strings "$BINARY" | grep -F 'airreceiver.log'
           strings "$BINARY" | grep -F 'airreceiver_key.bin'
           strings "$BINARY" | grep -F 'AirTunes/220.68'
           strings "$BINARY" | grep -F 'application/x-apple-binary-plist'
+          strings "$BINARY" | grep -F 'Pair-Verify-AES-Key'
+          strings "$BINARY" | grep -F 'pair-setup success'
           strings "$BINARY" | grep -Fx 'Copy'
           strings "$BINARY" | grep -F 'generalPasteboard'
           mv "$PACKAGE" "packages/AirReceiver9-${BUILD_ID}.deb"

@@ -6,14 +6,14 @@
 - Quảng bá dịch vụ `_airplay._tcp` và `_raop._tcp` trên cổng 7000 bằng `DNSServiceRegister`.
 - Mở TCP listener, trả thông tin plist cho `GET /info` và ghi nhật ký vào `/var/mobile/airreceiver.log`.
 - Thêm màn hình chờ, nút bật/tắt nhãn debug và workflow build `.deb` trên macOS.
-- Pairing, FairPlay, SETUP và truyền media chưa được triển khai; các yêu cầu này được báo `501 Not Implemented`.
+- Ban đầu pairing, FairPlay, SETUP và truyền media chưa được triển khai; các mốc tiếp theo triển khai dần các giao thức này.
 
 ## Giai đoạn 2–4 — diagnostics / partial
 
 - Thêm log overlay cảm ứng ba ngón/nhấn giữ góc, giới hạn hiển thị 200 dòng, `Xóa`, `Copy`.
 - Ghi request/header chính, response status và nguyên nhân request lỗi; phân biệt status line RTSP/HTTP, đọc header tối đa 64 KiB, body nhị phân tối đa 1 MiB, hỗ trợ nhiều request keep-alive và log hex khi từ chối request.
 - Thêm build ID ở màn hình chờ và artifact mang commit ngắn; thêm `AirPlayConfig.h` cho các TXT record chính.
-- Pairing, FairPlay, H.264 receive/decode/display, audio, background mode và watchdog vẫn chưa được triển khai. Không coi các giai đoạn này là hoàn tất.
+- FairPlay, H.264 receive/decode/display, audio, background mode và watchdog vẫn chưa được triển khai. Không coi các giai đoạn này là hoàn tất.
 
 ## M1 — `/info` response and persistent identity
 
@@ -23,3 +23,11 @@
 - Mốc hiển thị `M1` cùng build ID. Cần xác minh trên iPhone thật rằng `GET /info` được chấp nhận và xuất hiện request `POST /pair-setup`; CI chỉ xác nhận build/package và nội dung binary.
 - CI chuyển sang runner `macos-15-intel` sau khi `macos-latest` (ARM64) hết thời gian chờ trước khi khởi chạy job.
 - Chuẩn hóa SDK device cho linker iOS hiện đại: bỏ các slice i386/x86_64 của Simulator và khai báo ba hàm C chuẩn `memcmp`/`memcpy`/`memset` còn thiếu trong umbrella `libSystem` stub (runtime vẫn cung cấp qua libSystem).
+
+## M2 — Legacy pair-setup and pair-verify
+
+- `POST /pair-setup` chấp nhận body Ed25519 32-byte và trả public key receiver dạng raw 32-byte, không dùng SRP/PIN.
+- `POST /pair-verify` triển khai hai pha X25519, chữ ký Ed25519, SHA-512 key derivation và AES-CTR với counter continuation tương thích UxPlay.
+- Pairing state tồn tại trong một TCP connection; request malformed trả `400`, chữ ký sai trả `470`, lỗi crypto trả `500`, đều có CSeq/protocol status line và log nguyên nhân.
+- Bổ sung self-test trên CI mô phỏng client-side pairing và xác minh chữ ký cả hai chiều. Không thay thế kiểm tra iPhone thật; FairPlay vẫn chưa có.
+- Màn hình chờ hiển thị `M2` cùng build ID.

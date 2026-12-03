@@ -1,4 +1,6 @@
 #import "AirPlayServer.h"
+#import "AirPlayPairingSession.h"
+#import "AirReceiverIdentity.h"
 #import "AirReceiverLog.h"
 #import "Discovery.h"
 #import "AirPlayConfig.h"
@@ -239,6 +241,13 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 	timeout.tv_usec = 0;
 	setsockopt(clientSocket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 	setsockopt(clientSocket, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+	NSError *identityError = nil;
+	NSData *receiverSecretKey = [AirReceiverIdentity secretKeyData:&identityError];
+	AirPlayPairingSession *pairingSession = receiverSecretKey
+		? [[AirPlayPairingSession alloc] initWithReceiverSecretKey:receiverSecretKey] : nil;
+	if (!pairingSession) {
+		AirReceiverLog(@"Pairing session unavailable: %@", identityError ?: @"invalid receiver key");
+	}
 
 	size_t capacity = AirPlayMaximumHeaderSize + AirPlayMaximumBodySize;
 	char *buffer = calloc(1, capacity + 1);
@@ -346,8 +355,55 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 				[self sendServerInfoToSocket:clientSocket requestBody:requestBody
 							 contentType:[self headerValue:@"Content-Type" inHeaders:buffer]
 							responseProtocol:responseProtocol cseq:cseq keepAlive:keepAlive];
-			} else if (AirPlayStringsEqual(path, "/pair-setup") || AirPlayStringsEqual(path, "/pair-verify") ||
-					   AirPlayStringsEqual(path, "/fp-setup") || AirPlayStringsEqual(method, "SETUP") ||
+			} else if (AirPlayStringsEqual(path, "/pair-setup")) {
+				NSData *requestBody = [NSData dataWithBytes:buffer + headerEnd length:contentLength];
+				NSError *pairingError = nil;
+				NSData *responseBody = [pairingSession handlePairSetup:requestBody error:&pairingError];
+				if (responseBody) {
+					AirReceiverLog(@"pair-setup success: returned %lu-byte Ed25519 public key",
+								   (unsigned long)responseBody.length);
+					[self sendStatus:200 reason:@"OK" protocol:responseProtocol cseq:cseq
+						 extraHeader:nil contentType:@"application/octet-stream" body:responseBody
+						 keepAlive:keepAlive logHex:NO toSocket:clientSocket];
+				} else {
+					NSInteger status = pairingError.code >= 400 && pairingError.code <= 599
+						? pairingError.code : 500;
+					NSString *reason = status == 400 ? @"Bad Request" : @"Internal Server Error";
+					AirReceiverLog(@"pair-setup failed (%ld): %@", (long)status,
+								   pairingError.localizedDescription ?: @"unknown pairing error");
+					[self sendStatus:status reason:reason protocol:responseProtocol cseq:cseq
+						 extraHeader:nil contentType:nil body:nil keepAlive:keepAlive
+						 logHex:NO toSocket:clientSocket];
+				}
+			} else if (AirPlayStringsEqual(path, "/pair-verify")) {
+				NSData *requestBody = [NSData dataWithBytes:buffer + headerEnd length:contentLength];
+				uint8_t phase = requestBody.length > 0 ? ((const uint8_t *)requestBody.bytes)[0] : 0xff;
+				AirReceiverLog(@"pair-verify step %u: request body %lu bytes",
+							   (unsigned int)phase, (unsigned long)requestBody.length);
+				NSError *pairingError = nil;
+				NSData *responseBody = [pairingSession handlePairVerify:requestBody error:&pairingError];
+				if (responseBody) {
+					AirReceiverLog(@"pair-verify step %u success: response body %lu bytes",
+								   (unsigned int)phase, (unsigned long)responseBody.length);
+					[self sendStatus:200 reason:@"OK" protocol:responseProtocol cseq:cseq
+						 extraHeader:nil contentType:@"application/octet-stream" body:responseBody
+						 keepAlive:keepAlive logHex:NO toSocket:clientSocket];
+				} else {
+					NSInteger status = pairingError.code >= 400 && pairingError.code <= 599
+						? pairingError.code : 500;
+					NSString *reason = status == 470 ? @"Client Authentication Failure" :
+						(status == 400 ? @"Bad Request" : @"Internal Server Error");
+					BOOL closeConnection = status == 470;
+					AirReceiverLog(@"pair-verify step %u failed (%ld): %@", (unsigned int)phase,
+								   (long)status, pairingError.localizedDescription ?: @"unknown pairing error");
+					if (closeConnection) {
+						keepAlive = NO;
+					}
+					[self sendStatus:status reason:reason protocol:responseProtocol cseq:cseq
+						 extraHeader:nil contentType:nil body:nil
+						 keepAlive:keepAlive logHex:NO toSocket:clientSocket];
+				}
+			} else if (AirPlayStringsEqual(path, "/fp-setup") || AirPlayStringsEqual(method, "SETUP") ||
 					   AirPlayStringsEqual(method, "RECORD") || AirPlayStringsEqual(method, "TEARDOWN")) {
 				NSString *reason = @"Pairing, FairPlay, and media transport are not implemented";
 				NSString *requestMethod = [NSString stringWithUTF8String:method];
