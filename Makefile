@@ -8,7 +8,6 @@ AirReceiver9_FRAMEWORKS = Foundation UIKit
 AirReceiver9_LIBRARIES = system_dnssd
 AirReceiver9_LDFLAGS = -L$(THEOS)/sdks/iPhoneOS9.3.sdk/usr/lib/system
 AirReceiver9_CFLAGS = -fobjc-arc -Wall -Wextra -Wno-deprecated-module-dot-map
-AirReceiver9_INFOPLIST = AirReceiver9.plist
 AirReceiver9_INSTALL_PATH = /Applications
 
 include $(THEOS_MAKE_PATH)/application.mk
