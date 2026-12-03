@@ -6,7 +6,7 @@ APPLICATION_NAME = AirReceiver9
 AirReceiver9_FILES = src/main.m src/AppDelegate.m src/ReceiverViewController.m src/AirPlayServer.m src/Discovery.m src/AirReceiverLog.m
 AirReceiver9_FRAMEWORKS = Foundation UIKit
 AirReceiver9_LIBRARIES = system_dnssd
-AirReceiver9_CFLAGS = -fobjc-arc -Wall -Wextra
+AirReceiver9_CFLAGS = -fobjc-arc -Wall -Wextra -Wno-deprecated-module-dot-map
 AirReceiver9_INFOPLIST = AirReceiver9.plist
 AirReceiver9_INSTALL_PATH = /Applications
 
