@@ -17,6 +17,16 @@
 static const NSUInteger AirPlayMaximumHeaderSize = 16384;
 static const NSUInteger AirPlayMaximumBodySize = 1024 * 1024;
 
+static BOOL AirPlayStringsEqual(const char *left, const char *right) {
+	const volatile unsigned char *leftByte = (const volatile unsigned char *)left;
+	const volatile unsigned char *rightByte = (const volatile unsigned char *)right;
+	while (*leftByte && *leftByte == *rightByte) {
+		leftByte++;
+		rightByte++;
+	}
+	return *leftByte == *rightByte;
+}
+
 @interface AirPlayServer ()
 @property (nonatomic, assign) int listeningSocket;
 @property (nonatomic, strong) dispatch_queue_t queue;
@@ -171,7 +181,9 @@ static const NSUInteger AirPlayMaximumBodySize = 1024 * 1024;
 }
 
 - (void)handleClient:(int)clientSocket {
-	struct timeval timeout = {3, 0};
+	struct timeval timeout;
+	timeout.tv_sec = 3;
+	timeout.tv_usec = 0;
 	setsockopt(clientSocket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 	setsockopt(clientSocket, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 
@@ -206,8 +218,8 @@ static const NSUInteger AirPlayMaximumBodySize = 1024 * 1024;
 	}
 
 	buffer[headerEnd - 2] = '\0';
-	char method[16] = {0};
-	char path[1024] = {0};
+	char method[16];
+	char path[1024];
 	if (sscanf(buffer, "%15s %1023s", method, path) != 2) {
 		[self sendStatus:400 reason:@"Bad Request" body:nil toSocket:clientSocket];
 		free(buffer);
@@ -221,12 +233,12 @@ static const NSUInteger AirPlayMaximumBodySize = 1024 * 1024;
 	NSUInteger contentLength = [self contentLengthFromHeaders:buffer];
 	if (contentLength == NSUIntegerMax) {
 		[self sendStatus:413 reason:@"Payload Too Large" body:nil toSocket:clientSocket];
-	} else if ((strcmp(method, "GET") == 0) &&
-			   (strcmp(path, "/info") == 0 || strcmp(path, "/server-info") == 0)) {
+	} else if (AirPlayStringsEqual(method, "GET") &&
+			   (AirPlayStringsEqual(path, "/info") || AirPlayStringsEqual(path, "/server-info"))) {
 		[self sendServerInfoToSocket:clientSocket];
-	} else if (strcmp(path, "/pair-setup") == 0 || strcmp(path, "/pair-verify") == 0 ||
-			   strcmp(path, "/fp-setup") == 0 || strcmp(method, "SETUP") == 0 ||
-			   strcmp(method, "RECORD") == 0 || strcmp(method, "TEARDOWN") == 0) {
+	} else if (AirPlayStringsEqual(path, "/pair-setup") || AirPlayStringsEqual(path, "/pair-verify") ||
+			   AirPlayStringsEqual(path, "/fp-setup") || AirPlayStringsEqual(method, "SETUP") ||
+			   AirPlayStringsEqual(method, "RECORD") || AirPlayStringsEqual(method, "TEARDOWN")) {
 		AirReceiverLog(@"%@ %s is reserved for a later protocol phase", [NSString stringWithUTF8String:method], path);
 		[self sendStatus:501 reason:@"Not Implemented" body:nil toSocket:clientSocket];
 	} else {
