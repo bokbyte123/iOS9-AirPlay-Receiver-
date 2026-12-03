@@ -1,6 +1,7 @@
 #import "ReceiverViewController.h"
 #import "AirReceiverBuild.h"
 #import "AirReceiverLog.h"
+#import "AirPlayVideoDiagnostics.h"
 #import "Discovery.h"
 #import "VideoRenderer.h"
 
@@ -9,11 +10,13 @@
 @property (nonatomic, strong) UILabel *buildLabel;
 @property (nonatomic, strong) UIButton *debugButton;
 @property (nonatomic, strong) UILabel *debugLabel;
+@property (nonatomic, strong) UILabel *videoStatsLabel;
 @property (nonatomic, strong) UIView *logOverlay;
 @property (nonatomic, strong) UITextView *logTextView;
 @property (nonatomic, strong) VideoRenderer *videoRenderer;
 @property (nonatomic, assign) BOOL debugEnabled;
 @property (nonatomic, assign) BOOL videoPlaying;
+@property (nonatomic, strong) NSTimer *videoStatsTimer;
 @end
 
 @implementation ReceiverViewController
@@ -37,7 +40,7 @@
 	[self.view addSubview:self.statusLabel];
 
 	self.buildLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-	self.buildLabel.text = [NSString stringWithFormat:@"M5 | build %s", AIRRECEIVER_BUILD_ID];
+	self.buildLabel.text = [NSString stringWithFormat:@"M6 | build %s", AIRRECEIVER_BUILD_ID];
 	self.buildLabel.textColor = [UIColor colorWithWhite:0.65 alpha:1.0];
 	self.buildLabel.font = [UIFont systemFontOfSize:11.0];
 	self.buildLabel.textAlignment = NSTextAlignmentRight;
@@ -56,6 +59,14 @@
 	self.debugLabel.hidden = YES;
 	[self.view addSubview:self.debugLabel];
 
+	self.videoStatsLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+	self.videoStatsLabel.textColor = [UIColor whiteColor];
+	self.videoStatsLabel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.6];
+	self.videoStatsLabel.font = [UIFont fontWithName:@"Menlo" size:10.0] ?: [UIFont systemFontOfSize:10.0];
+	self.videoStatsLabel.text = @"pkts 0 | dec 0 | enq 0 | layer -1";
+	self.videoStatsLabel.hidden = YES;
+	[self.view addSubview:self.videoStatsLabel];
+
 	[[NSNotificationCenter defaultCenter] addObserver:self
 											 selector:@selector(logDidWrite:)
 												 name:AirReceiverLogDidWriteNotification
@@ -69,8 +80,20 @@
 												 name:AirPlayVideoFrameNotification
 											   object:nil];
 	[[NSNotificationCenter defaultCenter] addObserver:self
+											 selector:@selector(videoFrameDidEnqueue:)
+												 name:AirPlayVideoEnqueuedNotification
+											   object:nil];
+	[[NSNotificationCenter defaultCenter] addObserver:self
 											 selector:@selector(videoDidReset:)
 												 name:AirPlayVideoResetNotification
+											   object:nil];
+	[[NSNotificationCenter defaultCenter] addObserver:self
+											 selector:@selector(mirrorStateDidChange:)
+												 name:AirPlayVideoStateNotification
+											   object:nil];
+	[[NSNotificationCenter defaultCenter] addObserver:self
+											 selector:@selector(videoStatsDidUpdate:)
+												 name:AirPlayVideoStatsNotification
 											   object:nil];
 
 	UITapGestureRecognizer *threeFingerTap =
@@ -97,6 +120,8 @@
 										120.0, 40.0);
 	self.debugLabel.frame = CGRectMake(12.0, MAX(20.0, CGRectGetHeight(bounds) - 82.0),
 									   MAX(0.0, CGRectGetWidth(bounds) - 150.0), 72.0);
+	self.videoStatsLabel.frame = CGRectMake(8.0, MAX(20.0, CGRectGetHeight(bounds) - 28.0),
+											MAX(220.0, CGRectGetWidth(bounds) - 16.0), 20.0);
 	self.logOverlay.frame = bounds;
 }
 
@@ -125,6 +150,10 @@
 	}
 	[self.videoRenderer displayAVCCData:data
 			 presentationTimeNanoseconds:timestamp.unsignedLongLongValue];
+}
+
+- (void)videoFrameDidEnqueue:(NSNotification *)notification {
+	(void)notification;
 	dispatch_async(dispatch_get_main_queue(), ^{
 		self.videoPlaying = YES;
 		self.videoRenderer.hidden = NO;
@@ -132,6 +161,7 @@
 		self.buildLabel.hidden = YES;
 		self.debugButton.hidden = YES;
 		self.debugLabel.hidden = YES;
+		self.videoStatsLabel.hidden = NO;
 		[UIApplication sharedApplication].idleTimerDisabled = YES;
 		[self setNeedsStatusBarAppearanceUpdate];
 	});
@@ -147,8 +177,59 @@
 		self.buildLabel.hidden = NO;
 		self.debugButton.hidden = NO;
 		self.debugLabel.hidden = !self.debugEnabled;
+		self.videoStatsLabel.hidden = YES;
 		[UIApplication sharedApplication].idleTimerDisabled = NO;
 		[self setNeedsStatusBarAppearanceUpdate];
+	});
+}
+
+- (void)mirrorStateDidChange:(NSNotification *)notification {
+	BOOL receiving = [notification.userInfo[@"receiving"] boolValue];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		[self.videoStatsTimer invalidate];
+		self.videoStatsTimer = nil;
+		if (!receiving) {
+			return;
+		}
+		self.videoStatsTimer = [NSTimer timerWithTimeInterval:1.0
+			target:self selector:@selector(updateVideoStats) userInfo:nil repeats:YES];
+		[[NSRunLoop mainRunLoop] addTimer:self.videoStatsTimer forMode:NSRunLoopCommonModes];
+		self.videoStatsLabel.hidden = NO;
+		[self updateVideoStats];
+	});
+}
+
+- (NSString *)layerStatusName:(NSInteger)status {
+	switch (status) {
+		case 0: return @"Unknown";
+		case 1: return @"Rendering";
+		case 2: return @"Failed";
+		default: return @"-1";
+	}
+}
+
+- (void)updateVideoStats {
+	[self.videoRenderer refreshDisplayStatus];
+	NSDictionary<NSString *, id> *stats = AirPlayVideoDiagnosticsSnapshot();
+	NSString *layerStatus = [self layerStatusName:[stats[@"layerStatus"] integerValue]];
+	NSString *error = stats[@"err"] ?: @"none";
+	self.videoStatsLabel.text = [NSString stringWithFormat:@"pkts %@ | dec %@ | enq %@ | layer %@",
+		stats[@"pkts"], stats[@"decOK"], stats[@"enq"], layerStatus];
+	AirReceiverLog(@"mirror stats: pkts=%@ video=%@ codec=%@ heartbeat=%@ other=%@ decOK=%@ nalErr=%@ enq=%@ layerStatus=%@ err=%@",
+		stats[@"pkts"], stats[@"video"], stats[@"codec"], stats[@"heartbeat"],
+		stats[@"other"], stats[@"decOK"], stats[@"nalErr"], stats[@"enq"],
+		layerStatus, error);
+}
+
+- (void)videoStatsDidUpdate:(NSNotification *)notification {
+	NSDictionary<NSString *, id> *stats = notification.userInfo;
+	if (![stats isKindOfClass:[NSDictionary class]]) {
+		return;
+	}
+	dispatch_async(dispatch_get_main_queue(), ^{
+		self.videoStatsLabel.text = [NSString stringWithFormat:@"pkts %@ | dec %@ | enq %@ | layer %@",
+			stats[@"pkts"], stats[@"decOK"], stats[@"enq"],
+			[self layerStatusName:[stats[@"layerStatus"] integerValue]]];
 	});
 }
 
@@ -283,6 +364,7 @@
 }
 
 - (void)dealloc {
+	[self.videoStatsTimer invalidate];
 	[[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 

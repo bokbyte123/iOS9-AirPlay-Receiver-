@@ -7,6 +7,9 @@ NSString * const AirReceiverLogDidWriteNotification = @"AirReceiverLogDidWriteNo
 
 static BOOL AirReceiverLogLineIsImportant(NSString *line) {
 	NSString *lowercaseLine = line.lowercaseString;
+	if ([lowercaseLine containsString:@" err | "]) {
+		return YES;
+	}
 	NSArray<NSString *> *markers = @[
 		@"airplay request:",
 		@" response:",
@@ -82,6 +85,15 @@ void AirReceiverLog(NSString *format, ...) {
 	va_start(arguments, format);
 	NSString *message = [[NSString alloc] initWithFormat:format arguments:arguments];
 	va_end(arguments);
+	NSString *lowercaseMessage = message.lowercaseString;
+	if (![lowercaseMessage containsString:@"err |"] &&
+		([lowercaseMessage containsString:@" failed"] ||
+		[lowercaseMessage containsString:@" failure"] ||
+		[lowercaseMessage containsString:@" error"] ||
+		[lowercaseMessage containsString:@" rejected"] ||
+		[lowercaseMessage containsString:@" invalid"])) {
+		message = [@"ERR | " stringByAppendingString:message];
+	}
 
 	NSString *line = [NSString stringWithFormat:@"%@ %@", [NSDate date], message];
 	const char *path = "/var/mobile/airreceiver.log";

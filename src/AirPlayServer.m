@@ -330,6 +330,8 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 	AirPlayTimingSession *timingSession = nil;
 	NSData *audioKey = nil;
 	NSData *audioIVData = nil;
+	NSData *mirrorDecryptedKey = nil;
+	NSData *mirrorECDHSecret = nil;
 	if (!pairingSession) {
 		AirReceiverLog(@"Pairing session unavailable: %@", identityError ?: @"invalid receiver key");
 	}
@@ -610,6 +612,8 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 					if (encryptedKey || audioIV) {
 						audioKey = nil;
 						audioIVData = nil;
+						mirrorDecryptedKey = nil;
+						mirrorECDHSecret = nil;
 						if (![encryptedKey isKindOfClass:[NSData class]] || encryptedKey.length != 72 ||
 							![audioIV isKindOfClass:[NSData class]] || audioIV.length != 16) {
 							setupError = [NSError errorWithDomain:@"com.user.airreceiver9.setup" code:400
@@ -629,17 +633,19 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 							} else {
 								audioIVData = audioIV;
 								NSData *sharedSecret = [pairingSession sharedSecretForActiveSession];
+								mirrorDecryptedKey = decryptedKey;
+								mirrorECDHSecret = sharedSecret.length == 32 ? sharedSecret : nil;
 								if (sharedSecret.length == 32) {
 									NSMutableData *keyMaterial = [NSMutableData dataWithData:decryptedKey];
 									[keyMaterial appendData:sharedSecret];
-									uint8_t digest[CC_SHA256_DIGEST_LENGTH] = {0};
-									if (!CC_SHA256(keyMaterial.bytes, (CC_LONG)keyMaterial.length, digest)) {
+									uint8_t digest[CC_SHA512_DIGEST_LENGTH] = {0};
+									if (!CC_SHA512(keyMaterial.bytes, (CC_LONG)keyMaterial.length, digest)) {
 										setupError = [NSError errorWithDomain:@"com.user.airreceiver9.setup"
 											code:500 userInfo:@{NSLocalizedDescriptionKey:
 												@"AES key session hash failed"}];
 										setupStatus = 500;
 									} else {
-										audioKey = [NSData dataWithBytes:digest length:16];
+										audioKey = [NSData dataWithBytes:digest length:kCCKeySizeAES128];
 									}
 									memset(digest, 0, sizeof(digest));
 								} else {
@@ -712,7 +718,8 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 								mirrorReceiver = nil;
 							}
 							AirPlayMirrorReceiver *newMirrorReceiver = [[AirPlayMirrorReceiver alloc]
-								initWithAudioKey:audioKey
+								initWithDecryptedAESKey:mirrorDecryptedKey ?: audioKey
+								ecdhSecret:mirrorECDHSecret
 								streamConnectionID:connectionID.unsignedLongLongValue];
 							if (!newMirrorReceiver) {
 								setupError = [NSError errorWithDomain:@"com.user.airreceiver9.setup" code:500
@@ -737,10 +744,8 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 							if (![codec isKindOfClass:[NSNumber class]] ||
 								(codec.unsignedIntegerValue != 2 && codec.unsignedIntegerValue != 8) ||
 								audioKey.length != 16 || audioIVData.length != 16) {
-								setupError = [NSError errorWithDomain:@"com.user.airreceiver9.setup" code:400
-									userInfo:@{NSLocalizedDescriptionKey:
-										@"Audio SETUP requires ct 2/8 and valid FairPlay AES key/IV"}];
-								break;
+								AirReceiverLog(@"ERR | Audio SETUP skipped: codec/key/IV is unavailable; keeping video session");
+								continue;
 							}
 							[audioReceiver stop];
 							audioReceiver = nil;
@@ -748,13 +753,12 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 								initWithAESKey:audioKey initializationVector:audioIVData
 								codec:(uint8_t)codec.unsignedIntegerValue];
 							if (!newAudioReceiver || ![newAudioReceiver start:&setupError]) {
-								setupStatus = 500;
-								if (!setupError) {
-									setupError = [NSError errorWithDomain:@"com.user.airreceiver9.setup"
-										code:500 userInfo:@{NSLocalizedDescriptionKey:
-											@"Could not initialize AudioToolbox receiver"}];
-								}
-								break;
+								AirReceiverLog(@"ERR | Audio SETUP failed; preserving mirror/video session: %@",
+											   setupError.localizedDescription ?: @"could not initialize AudioToolbox receiver");
+								[newAudioReceiver stop];
+								audioReceiver = nil;
+								setupError = nil;
+								continue;
 							}
 							audioReceiver = newAudioReceiver;
 							[responseStreams addObject:@{
@@ -783,6 +787,8 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 						timingSession = nil;
 						audioKey = nil;
 						audioIVData = nil;
+						mirrorDecryptedKey = nil;
+						mirrorECDHSecret = nil;
 						NSInteger status = setupError.code >= 400 && setupError.code <= 599
 							? setupError.code : setupStatus;
 						NSString *reason = status == 501 ? @"Not Implemented" :

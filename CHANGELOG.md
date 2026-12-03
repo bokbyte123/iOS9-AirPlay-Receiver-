@@ -1,5 +1,14 @@
 # Changelog
 
+## M6 — Mirror AES-CTR calibration and video diagnostics
+
+- Đối chiếu UxPlay `crypto.c`/`mirror_buffer.c`: `sha_init()` thực thi SHA-512 dù một comment gọi là SHA-256; khóa mirror được trộn `ekey[16] || ecdh_secret[32]`, sau đó dẫn xuất AES-CTR key/IV từ nhãn `AirPlayStreamKey/IV<streamConnectionID>` và lấy 16 byte đầu.
+- Thêm hiệu chuẩn 3 packet video đầu giữa các tổ hợp SHA-512/SHA-256 và có/không có `ecdh_secret`; CTR context giữ liên tục qua packet. Ghi biến thể được chọn hoặc hex 32 byte đầu của packet gốc và mọi plaintext ứng viên nếu không có AVCC hợp lệ.
+- Ghi metadata từng packet trong 40 packet đầu; thêm thống kê mỗi giây về packet/decode/NAL/enqueue/layer, OSStatus CoreMedia, error/status của `AVSampleBufferDisplayLayer`, cùng dòng thống kê nhỏ trên màn hình.
+- Chuyển mọi thao tác layer lên main queue, đặt frame theo bounds, giữ IDR khi layer chưa sẵn sàng, bỏ P frame cũ, đặt DisplayImmediately/NotSync và chỉ ẩn màn hình chờ sau khi sample được enqueue. TEARDOWN/disconnect flush và hiện lại màn hình chờ.
+- Lỗi khởi tạo audio chỉ bỏ audio stream và ghi log, không chủ động dừng mirror/video hoặc đóng kết nối RTSP.
+- Build label `M6 | build <id>`. Chưa có thiết bị thật để xác nhận candidate nào hợp lệ hoặc layer chuyển sang `Rendering`; CI kiểm tra build/package và marker diagnostics, không chứng minh video được giải mã thực tế.
+
 ## M5 — RTSP state and idle connection handling
 
 - Sửa nguyên nhân thiết bị thật đóng kết nối: `RECORD` luôn trả `RTSP/1.0 200 OK`, echo CSeq và gửi `Audio-Latency: 11025`, không phụ thuộc SETUP streams.
