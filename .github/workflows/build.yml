@@ -93,6 +93,9 @@ jobs:
           clang -I. -Wno-sign-compare tests/tweetnacl_selftest.c lib/crypto/tweetnacl.c \
             -o "$RUNNER_TEMP/tweetnacl-selftest"
           "$RUNNER_TEMP/tweetnacl-selftest"
+          clang -I. tests/mirror_framing_selftest.c \
+            -o "$RUNNER_TEMP/mirror-framing-selftest"
+          "$RUNNER_TEMP/mirror-framing-selftest"
           clang -fobjc-arc -I. -Wno-sign-compare tests/pairing_selftest.m \
             src/AirPlayPairingSession.m lib/crypto/tweetnacl.c -framework Foundation \
             -o "$RUNNER_TEMP/pairing-selftest"
@@ -116,6 +119,7 @@ jobs:
           CHECK_DIR="$RUNNER_TEMP/airreceiver9-package-check"
           dpkg-deb -x "$PACKAGE" "$CHECK_DIR"
           BINARY="$CHECK_DIR/Applications/AirReceiver9.app/AirReceiver9"
+          plutil -lint "$CHECK_DIR/Applications/AirReceiver9.app/Info.plist"
           test -x "$BINARY"
           strings "$BINARY" | grep -Fx "$BUILD_ID"
           strings "$BINARY" | grep -F 'M4 | build'
@@ -129,6 +133,9 @@ jobs:
           strings "$BINARY" | grep -F 'legacy FairPlay v3'
           strings "$BINARY" | grep -F 'Mirror data listener started'
           strings "$BINARY" | grep -F 'H.264 format creation failed'
+          strings "$BINARY" | grep -F 'AudioToolbox receiver ready'
+          strings "$BINARY" | grep -F 'AudioConverterFillComplexBuffer failed'
+          strings "$BINARY" | grep -F 'Audio RTP control packet received'
           strings "$BINARY" | grep -F 'RECORD success'
           strings "$BINARY" | grep -Fx 'Copy'
           strings "$BINARY" | grep -F 'generalPasteboard'

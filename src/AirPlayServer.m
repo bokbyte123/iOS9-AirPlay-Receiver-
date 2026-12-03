@@ -2,6 +2,7 @@
 #import "AirPlayPairingSession.h"
 #import "AirPlayFairPlaySession.h"
 #import "AirPlayMirrorReceiver.h"
+#import "AirPlayAudioReceiver.h"
 #import "AirPlayTimingSession.h"
 #import "AirReceiverIdentity.h"
 #import "AirReceiverLog.h"
@@ -251,8 +252,10 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 		? [[AirPlayPairingSession alloc] initWithReceiverSecretKey:receiverSecretKey] : nil;
 	AirPlayFairPlaySession *fairPlaySession = [[AirPlayFairPlaySession alloc] init];
 	AirPlayMirrorReceiver *mirrorReceiver = nil;
+	AirPlayAudioReceiver *audioReceiver = nil;
 	AirPlayTimingSession *timingSession = nil;
 	NSData *audioKey = nil;
+	NSData *audioIVData = nil;
 	BOOL sessionSetup = NO;
 	if (!pairingSession) {
 		AirReceiverLog(@"Pairing session unavailable: %@", identityError ?: @"invalid receiver key");
@@ -472,6 +475,7 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 					}
 					if (encryptedKey || audioIV) {
 						audioKey = nil;
+						audioIVData = nil;
 						if (![encryptedKey isKindOfClass:[NSData class]] || encryptedKey.length != 72 ||
 							![audioIV isKindOfClass:[NSData class]] || audioIV.length != 16) {
 							setupError = [NSError errorWithDomain:@"com.user.airreceiver9.setup" code:400
@@ -489,6 +493,7 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 									setupStatus = 500;
 								}
 							} else {
+								audioIVData = audioIV;
 								NSData *sharedSecret = [pairingSession sharedSecretForActiveSession];
 								if (sharedSecret.length == 32) {
 									NSMutableData *keyMaterial = [NSMutableData dataWithData:decryptedKey];
@@ -587,11 +592,39 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 							AirReceiverLog(@"SETUP mirror stream: connection ID %llu, data port %u",
 								connectionID.unsignedLongLongValue, mirrorReceiver.dataPort);
 						} else if (type.unsignedIntegerValue == 96) {
-							setupStatus = 501;
-							setupError = [NSError errorWithDomain:@"com.user.airreceiver9.setup" code:501
-								userInfo:@{NSLocalizedDescriptionKey:
-									@"Audio stream type 96 is not yet implemented"}];
-							break;
+							NSNumber *codec = stream[@"ct"];
+							if (![codec isKindOfClass:[NSNumber class]] ||
+								(codec.unsignedIntegerValue != 2 && codec.unsignedIntegerValue != 8) ||
+								audioKey.length != 16 || audioIVData.length != 16) {
+								setupError = [NSError errorWithDomain:@"com.user.airreceiver9.setup" code:400
+									userInfo:@{NSLocalizedDescriptionKey:
+										@"Audio SETUP requires ct 2/8 and valid FairPlay AES key/IV"}];
+								break;
+							}
+							[audioReceiver stop];
+							audioReceiver = nil;
+							AirPlayAudioReceiver *newAudioReceiver = [[AirPlayAudioReceiver alloc]
+								initWithAESKey:audioKey initializationVector:audioIVData
+								codec:(uint8_t)codec.unsignedIntegerValue];
+							if (!newAudioReceiver || ![newAudioReceiver start:&setupError]) {
+								setupStatus = 500;
+								if (!setupError) {
+									setupError = [NSError errorWithDomain:@"com.user.airreceiver9.setup"
+										code:500 userInfo:@{NSLocalizedDescriptionKey:
+											@"Could not initialize AudioToolbox receiver"}];
+								}
+								break;
+							}
+							audioReceiver = newAudioReceiver;
+							[responseStreams addObject:@{
+								@"type": @96,
+								@"dataPort": @(audioReceiver.dataPort),
+								@"controlPort": @(audioReceiver.controlPort)
+							}];
+							sessionSetup = YES;
+							AirReceiverLog(@"SETUP audio stream: codec %lu, data port %u, control port %u",
+								(unsigned long)codec.unsignedIntegerValue, audioReceiver.dataPort,
+								audioReceiver.controlPort);
 						} else {
 							setupError = [NSError errorWithDomain:@"com.user.airreceiver9.setup" code:400
 								userInfo:@{NSLocalizedDescriptionKey:
@@ -604,8 +637,12 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 					if (setupError) {
 						[mirrorReceiver stop];
 						mirrorReceiver = nil;
+						[audioReceiver stop];
+						audioReceiver = nil;
 						[timingSession stop];
 						timingSession = nil;
+						audioKey = nil;
+						audioIVData = nil;
 						sessionSetup = NO;
 						NSInteger status = setupError.code >= 400 && setupError.code <= 599
 							? setupError.code : setupStatus;
@@ -618,7 +655,7 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 							 logHex:NO toSocket:clientSocket];
 					} else {
 						NSMutableDictionary *setupResponse = [NSMutableDictionary dictionary];
-						if (encryptedKey && audioIV) {
+						if (encryptedKey && audioIV && timingSession) {
 							setupResponse[@"timingPort"] = @(timingSession.localPort);
 							setupResponse[@"eventPort"] = @0;
 						}
@@ -632,6 +669,8 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 						if (!responseBody) {
 							[mirrorReceiver stop];
 							mirrorReceiver = nil;
+							[audioReceiver stop];
+							audioReceiver = nil;
 							[timingSession stop];
 							timingSession = nil;
 							sessionSetup = NO;
@@ -656,13 +695,14 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 						cseq:cseq extraHeader:nil contentType:nil body:nil keepAlive:keepAlive
 						logHex:NO toSocket:clientSocket];
 				} else {
-					AirReceiverLog(@"RECORD success: mirror stream is ready");
+					AirReceiverLog(@"RECORD success: configured stream(s) are ready");
 					[self sendStatus:200 reason:@"OK" protocol:responseProtocol cseq:cseq
 						extraHeader:nil contentType:nil body:nil keepAlive:keepAlive
 						logHex:NO toSocket:clientSocket];
 				}
 			} else if (AirPlayStringsEqual(method, "TEARDOWN")) {
 				BOOL stopMirror = YES;
+				BOOL stopAudio = YES;
 				NSData *requestBody = [NSData dataWithBytes:buffer + headerEnd length:contentLength];
 				if (requestBody.length > 0) {
 					NSError *plistError = nil;
@@ -672,11 +712,16 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 						NSArray *streams = teardownRequest[@"streams"];
 						if ([streams isKindOfClass:[NSArray class]] && streams.count > 0) {
 							stopMirror = NO;
+							stopAudio = NO;
 							for (NSDictionary *stream in streams) {
 								if ([stream isKindOfClass:[NSDictionary class]] &&
 									[stream[@"type"] respondsToSelector:@selector(unsignedIntegerValue)] &&
 									[stream[@"type"] unsignedIntegerValue] == 110) {
 									stopMirror = YES;
+								} else if ([stream isKindOfClass:[NSDictionary class]] &&
+									[stream[@"type"] respondsToSelector:@selector(unsignedIntegerValue)] &&
+									[stream[@"type"] unsignedIntegerValue] == 96) {
+									stopAudio = YES;
 								}
 							}
 						}
@@ -689,9 +734,14 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 					[mirrorReceiver stop];
 					[timingSession stop];
 					mirrorReceiver = nil;
-					sessionSetup = NO;
 				}
-				AirReceiverLog(@"TEARDOWN success: mirror stopped=%@", stopMirror ? @"yes" : @"no");
+				if (stopAudio && audioReceiver) {
+					[audioReceiver stop];
+					audioReceiver = nil;
+				}
+				sessionSetup = mirrorReceiver != nil || audioReceiver != nil;
+				AirReceiverLog(@"TEARDOWN success: mirror stopped=%@, audio stopped=%@",
+					stopMirror ? @"yes" : @"no", stopAudio ? @"yes" : @"no");
 				keepAlive = NO;
 				[self sendStatus:200 reason:@"OK" protocol:responseProtocol cseq:cseq
 					extraHeader:nil contentType:nil body:nil keepAlive:NO logHex:NO
@@ -718,6 +768,8 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 	}
 
 	[mirrorReceiver stop];
+	[audioReceiver stop];
+	[timingSession stop];
 	free(buffer);
 	close(clientSocket);
 }

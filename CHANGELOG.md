@@ -13,7 +13,7 @@
 - Thêm log overlay cảm ứng ba ngón/nhấn giữ góc, giới hạn hiển thị 200 dòng, `Xóa`, `Copy`.
 - Ghi request/header chính, response status và nguyên nhân request lỗi; phân biệt status line RTSP/HTTP, đọc header tối đa 64 KiB, body nhị phân tối đa 1 MiB, hỗ trợ nhiều request keep-alive và log hex khi từ chối request.
 - Thêm build ID ở màn hình chờ và artifact mang commit ngắn; thêm `AirPlayConfig.h` cho các TXT record chính.
-- FairPlay, H.264 receive/decode/display, audio, background mode và watchdog vẫn chưa được triển khai. Không coi các giai đoạn này là hoàn tất.
+- FairPlay, H.264 receive/decode/display, audio, background mode và watchdog được triển khai từng phần ở các mốc sau; chưa xác minh bằng thiết bị thật.
 
 ## M1 — `/info` response and persistent identity
 
@@ -42,9 +42,10 @@
 
 ## M4 — SETUP/RECORD và H.264 video path
 
-- Đọc SETUP binary plist, xác thực ekey/eiv, giải mã FairPlay key, áp dụng hash SHA-256 với legacy X25519 secret khi Pair-Verify đã hoàn tất, rồi trả `dataPort` trong plist.
-- Mở TCP mirror listener, nhận packet 128-byte header + payload theo framing UxPlay, dẫn xuất AES-CTR key/IV từ `streamConnectionID`, giới hạn kích thước, log packet/NAL và parse SPS/PPS.
+- Đọc SETUP binary plist, xác thực ekey/eiv, giải mã FairPlay key, áp dụng hash SHA-256 với legacy X25519 secret khi Pair-Verify đã hoàn tất, rồi trả port trong plist.
+- Mở TCP mirror listener, nhận packet 128-byte header + payload theo framing UxPlay (payload size little-endian, NTP timestamp big-endian), dẫn xuất AES-CTR key/IV từ `streamConnectionID`, giới hạn kích thước, log packet/NAL và parse SPS/PPS.
 - Tạo `CMVideoFormatDescription`/`CMSampleBuffer` từ SPS/PPS và AVCC NAL units; hiển thị bằng `AVSampleBufferDisplayLayer` AspectFit, xử lý thay đổi format, disconnect/reconnect và TEARDOWN.
 - Thêm UDP timing port và NTP probes; offset chưa được tính từ phản hồi, sample dùng DisplayImmediately.
-- `RECORD` chấp nhận sau video SETUP; stream audio type 96 trả `501` rõ ràng. Audio decoder, A/V sync, background mode, watchdog/daemon còn thiếu.
-- Màn hình chờ hiển thị `M4` cùng build ID. Build/package CI không thay thế test AirPlay trên thiết bị thật; FairPlay ekey và video chưa được xác minh trên iPhone/iPad.
+- `SETUP` type 96 hỗ trợ ALAC (`ct=2`) và AAC-ELD (`ct=8`): mở data/control UDP sockets, giải mã payload AES-CBC, chuyển codec frame thành PCM bằng `AudioConverter`, phát qua `AudioQueue`.
+- Thêm `UIBackgroundModes=audio` và Playback audio session. Audio retransmission/reordering, mapping RTP/NTP timestamp để đồng bộ A/V, watchdog và LaunchDaemon chưa hoàn chỉnh.
+- `RECORD` chấp nhận sau khi có media stream. Màn hình chờ hiển thị `M4` cùng build ID. Build/package CI không thay thế test AirPlay trên thiết bị thật; FairPlay ekey, video/audio decode và nền chưa được xác minh trên iPhone/iPad.

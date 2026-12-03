@@ -1,4 +1,5 @@
 #import "AirPlayMirrorReceiver.h"
+#import "AirPlayMirrorProtocol.h"
 #import "AirReceiverLog.h"
 #import "VideoRenderer.h"
 #import <CommonCrypto/CommonCryptor.h>
@@ -16,16 +17,6 @@
 static const size_t AirPlayMirrorHeaderLength = 128;
 static const size_t AirPlayMirrorMaximumPayloadLength = 8 * 1024 * 1024;
 static const uint32_t AirPlayNTPToUnixEpoch = 2208988800U;
-
-static uint32_t AirPlayMirrorReadUInt32BE(const uint8_t *bytes) {
-	return ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16) |
-		((uint32_t)bytes[2] << 8) | (uint32_t)bytes[3];
-}
-
-static uint64_t AirPlayMirrorReadUInt64BE(const uint8_t *bytes) {
-	return ((uint64_t)AirPlayMirrorReadUInt32BE(bytes) << 32) |
-		AirPlayMirrorReadUInt32BE(bytes + 4);
-}
 
 static uint64_t AirPlayMirrorTimestampNanoseconds(uint64_t timestamp) {
 	uint64_t seconds = timestamp >> 32;
@@ -241,7 +232,7 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 		if (![self receiveExactly:packetHeader length:sizeof(packetHeader) fromSocket:socketDescriptor]) {
 			break;
 		}
-		uint32_t payloadLength = AirPlayMirrorReadUInt32BE(packetHeader);
+		uint32_t payloadLength = AirPlayMirrorReadUInt32LE(packetHeader);
 		if (payloadLength > AirPlayMirrorMaximumPayloadLength) {
 			AirReceiverLog(@"Mirror packet rejected: %u-byte payload exceeds limit", payloadLength);
 			break;

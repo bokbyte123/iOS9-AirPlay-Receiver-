@@ -1,6 +1,6 @@
 # AirReceiver9
 
-Ứng dụng thu AirPlay Mirroring dành cho iPad jailbreak, iOS 9.x, armv7/A5. M1 sửa response discovery `/info`, M2 thêm legacy pairing, M3 thêm FairPlay v3, M4 thêm đường video H.264 từ SETUP tới sample buffer.
+Ứng dụng thu AirPlay Mirroring dành cho iPad jailbreak, iOS 9.x, armv7/A5. M1 sửa response discovery `/info`, M2 thêm legacy pairing, M3 thêm FairPlay v3, M4 thêm đường video H.264 và audio ALAC/AAC-ELD tới renderer.
 
 ## Đã triển khai
 
@@ -16,7 +16,9 @@
 - `SETUP` đọc binary plist, kiểm tra `ekey`/`eiv`, giải mã AES key qua FairPlay, kết hợp legacy X25519 secret như UxPlay, mở TCP mirror data port và trả `dataPort` trong binary plist. Hỗ trợ video stream type `110`; `RECORD` và `TEARDOWN` có xử lý state/session.
 - TCP mirror reader đọc đủ header 128-byte và body nhị phân, giới hạn payload, dùng AES-CTR với key/IV SHA-256 theo `streamConnectionID`, nhận SPS/PPS, kiểm tra length-prefixed H.264 NAL và log kích thước/lỗi. Data port nhận lại kết nối sau khi client ngắt.
 - `VideoRenderer` tạo `CMVideoFormatDescription` từ SPS/PPS, dựng `CMSampleBuffer` từ AVCC NAL data với PTS chuyển từ timestamp Q32.32, đặt `kCMSampleAttachmentKey_DisplayImmediately` và hiển thị trên `AVSampleBufferDisplayLayer` với AspectFit; format được cập nhật khi SPS/PPS thay đổi.
+- Audio SETUP type `96` cho `ct=2` (ALAC) và `ct=8` (AAC-ELD) mở data/control UDP port, giải mã AES-CBC từng gói theo UxPlay, giải mã PCM bằng `AudioConverter` với codec cookie tương ứng, rồi phát qua `AudioQueue`. RTP sequence/timestamp và codec frame lỗi được log; duplicate AAC timestamps bị loại bỏ.
 - SETUP mở UDP timing port và gửi NTP timing probes theo cấu trúc UxPlay. Video đặt `idleTimerDisabled` khi có frame, ẩn status bar khi phát, và trở về màn hình chờ khi stream ngắt/TEARDOWN.
+- `UIBackgroundModes` bật audio background mode; audio session dùng category Playback khi AudioToolbox receiver chạy. Điều này không đảm bảo listener tiếp tục hoạt động sau khi media dừng.
 - Parser đọc header tăng dần tới 64 KiB, đọc đủ body nhị phân theo `Content-Length` (tối đa 1 MiB), giữ phần dư cho request tiếp theo trên keep-alive. Header/body bị từ chối có log độ dài và tối đa 64 byte đầu dạng hex.
 - HTTP/RTSP request lỗi được ghi nguyên nhân, trả status đúng protocol và không để `NSException` trong xử lý client làm thoát app.
 - `/var/mobile/airreceiver.log` lưu log. Chạm ba ngón hoặc nhấn giữ góc trên trái để mở 200 dòng gần nhất; overlay có `Xóa`, `Copy` và cuộn. Nút `Debug` cũ vẫn bật/tắt dòng log gần nhất.
@@ -26,9 +28,9 @@
 ## Chưa triển khai
 
 - FairPlay v2 chưa hỗ trợ; FairPlay v3 self-test kiểm tra response setup/handshake và trạng thái version, nhưng ekey decrypt chưa có captured vector test và chưa được xác minh với iPhone thật. Chưa có fallback features tự động: thay profile quảng bá không thể sửa handshake chưa có.
-- Audio stream type `96` (ALAC/AAC-ELD) chưa hỗ trợ: SETUP trả `501` có log cụ thể thay vì quảng bá cổng giả. AudioToolbox decoder, AudioQueue/AudioUnit và A/V sync chưa có.
-- NTP timing session gửi probe nhưng chưa tính offset từ response; PTS chuyển đổi từ client Q32.32 và layer dùng DisplayImmediately. Timing/audio sync chưa được xác minh.
-- `UIBackgroundModes`, giữ socket nền, watchdog và LaunchDaemon chưa có. Chạy ứng dụng foreground; iOS có thể suspend khi chuyển nền.
+- Audio RTP resend/reordering chưa triển khai; control port chỉ drain/log packet. AudioQueue phát theo thứ tự nhận, không map RTP/NTP timestamps lên audio clock, nên A/V sync chưa hoàn chỉnh.
+- NTP timing session gửi probe nhưng chưa tính offset từ response; video dùng PTS chuyển đổi từ client Q32.32 và `DisplayImmediately`. Timing/A/V sync chưa được xác minh.
+- Background mode chỉ khai báo `audio` và bật audio Playback session khi receiver chạy; chưa có watchdog, LaunchDaemon hoặc bảo đảm socket còn sống sau khi dừng media. Chưa xác minh hành vi nền trên iOS 9.
 - Chưa xác minh được actual handshake, profile features hoặc video/audio trên iPad/iPhone; CI có self-test client/server pairing nhưng không chứng minh iPhone chấp nhận kết nối.
 
 ## Build trên GitHub Actions
@@ -54,7 +56,7 @@ Nếu receiver không xuất hiện, xác nhận cả hai thiết bị cùng Wi-
 
 - Xác thực FairPlay/legacy pairing với iPhone thật; FairPlay v2 chưa hỗ trợ.
 - Xác thực `/info` → pair-setup → pair-verify → fp-setup → SETUP/RECORD/TEARDOWN và hình H.264 trên iPhone/iPad thật; FairPlay v2 chưa hỗ trợ.
-- Audio ALAC/AAC-ELD, AudioToolbox decode, A/V sync, UIBackgroundModes, watchdog và LaunchDaemon.
+- AudioToolbox ALAC/AAC-ELD decode/output, AES-CBC packet handling, A/V sync, audio background playback, video and audio UDP paths trên iOS thật; watchdog và LaunchDaemon.
 - Chưa có thiết bị iOS 9/16.7 trong môi trường Codespaces để xác minh iPhone chấp nhận response `/info`, hoàn tất pairing/FairPlay và nhận hình thực tế.
 
 ## Mã nguồn bên thứ ba
