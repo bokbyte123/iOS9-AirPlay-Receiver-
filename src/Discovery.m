@@ -5,10 +5,10 @@
 #import <arpa/inet.h>
 
 static NSString * const AirPlayServiceName = @"iPad Screen";
-static NSString * const AirPlayModel = AIRPLAY_CONFIG_MODEL;
-static NSString * const AirPlaySourceVersion = AIRPLAY_CONFIG_SOURCE_VERSION;
-static NSString * const AirPlayFeatures = AIRPLAY_CONFIG_FEATURES_PRIMARY;
-static NSString * const AirPlayFlags = AIRPLAY_CONFIG_FLAGS;
+static NSString * const AirPlayModel = @AIRPLAY_CONFIG_MODEL;
+static NSString * const AirPlaySourceVersion = @AIRPLAY_CONFIG_SOURCE_VERSION;
+static NSString * const AirPlayFeatures = @AIRPLAY_CONFIG_FEATURES_PRIMARY;
+static NSString * const AirPlayFlags = @AIRPLAY_CONFIG_FLAGS;
 static NSString * const AirPlayPublicKey = @"b07727d6f6cd6e08b58ede525ec3cdeaa252ad9f683feb212ef8a205246554e7";
 static NSString * const AirPlayDeviceUUID = @"2e388006-13ba-4041-9a67-25dd4a43d536";
 static NSString * const AirPlayRAOPKeys[] = {@"txtvers", @"ch", @"cn", @"da", @"et", @"md", @"pw", @"sr",
