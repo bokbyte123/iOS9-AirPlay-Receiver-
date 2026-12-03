@@ -87,7 +87,7 @@ int main(void) {
 		deriveKey("Pair-Verify-AES-Key", clientSharedSecret, aesKey);
 		deriveKey("Pair-Verify-AES-IV", clientSharedSecret, aesIV);
 		cryptCTR(aesKey, aesIV, responseBytes + 32, decryptedServerSignature);
-		uint8_t serverSignedMessage[128] = {0}, recoveredMessage[64];
+		uint8_t serverSignedMessage[128] = {0}, recoveredMessage[128];
 		uint8_t expectedServerSignedMessage[128];
 		memcpy(serverSignedMessage, decryptedServerSignature, 64);
 		memcpy(serverSignedMessage + 64, responseBytes, 32);

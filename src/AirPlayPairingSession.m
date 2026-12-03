@@ -218,7 +218,7 @@ static void AirPlayPairingAdvanceCounter(uint8_t counter[16], uint32_t blocks) {
 	}
 
 	uint8_t signedMessage[128] = {0};
-	uint8_t recoveredMessage[64] = {0};
+	uint8_t recoveredMessage[128] = {0};
 	unsigned long long recoveredLength = 0;
 	memcpy(signedMessage, decryptedSignature, sizeof(decryptedSignature));
 	memcpy(signedMessage + sizeof(decryptedSignature), _clientPublicKey, 32);
