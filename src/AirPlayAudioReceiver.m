@@ -327,7 +327,7 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 		if (_codec == 8) {
 			BOOL duplicateTimestamp = NO;
 			for (NSUInteger index = 0; index < _recentAACRTimestampCount; index++) {
-				if (_recentAACRTimestamps[index] == timestamp) {
+				if (_recentAACRTPTimestamps[index] == timestamp) {
 					duplicateTimestamp = YES;
 					break;
 				}
@@ -335,7 +335,7 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 			if (duplicateTimestamp) {
 				continue;
 			}
-			_recentAACRTimestamps[_recentAACRTimestampIndex] = timestamp;
+			_recentAACRTPTimestamps[_recentAACRTimestampIndex] = timestamp;
 			_recentAACRTimestampIndex = (_recentAACRTimestampIndex + 1) % 3;
 			if (_recentAACRTimestampCount < 3) {
 				_recentAACRTimestampCount++;
@@ -466,7 +466,8 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 	}
 	if (outputLength > queueBuffer->mAudioDataBytesCapacity) {
 		AirReceiverLog(@"Audio PCM output exceeds AudioQueue buffer: %u > %u",
-					   outputLength, queueBuffer->mAudioDataBytesCapacity);
+					   (unsigned int)outputLength,
+					   (unsigned int)queueBuffer->mAudioDataBytesCapacity);
 		@synchronized (self) {
 			for (UInt32 index = 0; index < AirPlayAudioQueueBufferCount; index++) {
 				if (_audioBuffers[index] == queueBuffer) {
