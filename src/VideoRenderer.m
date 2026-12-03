@@ -14,6 +14,7 @@ NSString * const AirPlayVideoResetNotification = @"com.user.airreceiver9.video.r
 
 @implementation VideoRenderer {
 	CMVideoFormatDescriptionRef _formatDescription;
+	BOOL _didLogFirstFrameDisplayed;
 }
 
 + (Class)layerClass {
@@ -111,6 +112,10 @@ NSString * const AirPlayVideoResetNotification = @"com.user.airreceiver9.video.r
 			[layer flush];
 		}
 		[layer enqueueSampleBuffer:sampleBuffer];
+		if (!_didLogFirstFrameDisplayed) {
+			_didLogFirstFrameDisplayed = YES;
+			AirReceiverLog(@"video: first frame displayed (enqueued to AVSampleBufferDisplayLayer)");
+		}
 		CFRelease(sampleBuffer);
 	});
 }
@@ -122,6 +127,7 @@ NSString * const AirPlayVideoResetNotification = @"com.user.airreceiver9.video.r
 			CFRelease(_formatDescription);
 			_formatDescription = NULL;
 		}
+		_didLogFirstFrameDisplayed = NO;
 	});
 }
 

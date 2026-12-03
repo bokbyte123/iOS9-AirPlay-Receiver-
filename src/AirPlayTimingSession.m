@@ -58,10 +58,6 @@ static uint64_t AirPlayTimingNowNanoseconds(void) {
 
 - (instancetype)initWithPeerSocket:(int)peerSocket remotePort:(uint16_t)remotePort
 							 error:(NSError **)error {
-	if (remotePort == 0) {
-		AirPlayTimingSetError(error, @"Client timingPort must be nonzero", EINVAL);
-		return nil;
-	}
 	self = [super init];
 	if (!self) {
 		return nil;
@@ -121,8 +117,9 @@ static uint64_t AirPlayTimingNowNanoseconds(void) {
 	dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
 	dispatch_source_t readSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,
 														 (uintptr_t)socketDescriptor, 0, queue);
-	dispatch_source_t timerSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
-	if (!readSource || !timerSource) {
+	dispatch_source_t timerSource = _remoteAddress.sin_port
+		? dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue) : nil;
+	if (!readSource || (_remoteAddress.sin_port && !timerSource)) {
 		if (readSource) {
 			dispatch_source_cancel(readSource);
 		}
@@ -142,15 +139,22 @@ static uint64_t AirPlayTimingNowNanoseconds(void) {
 	dispatch_source_set_cancel_handler(readSource, ^{
 		close(socketDescriptor);
 	});
-	dispatch_source_set_event_handler(timerSource, ^{
-		[self sendTimingRequest];
-	});
-	dispatch_source_set_timer(timerSource, DISPATCH_TIME_NOW, NSEC_PER_SEC / 4,
-							  NSEC_PER_MSEC * 10);
+	if (timerSource) {
+		dispatch_source_set_event_handler(timerSource, ^{
+			[self sendTimingRequest];
+		});
+		dispatch_source_set_timer(timerSource, DISPATCH_TIME_NOW, NSEC_PER_SEC / 4,
+								  NSEC_PER_MSEC * 10);
+	}
 	dispatch_resume(readSource);
-	dispatch_resume(timerSource);
-	AirReceiverLog(@"NTP timing server listening on UDP %u; client port %u",
-				   self.localPort, ntohs(_remoteAddress.sin_port));
+	if (timerSource) {
+		dispatch_resume(timerSource);
+		AirReceiverLog(@"NTP timing server listening on UDP %u; client port %u",
+					   self.localPort, ntohs(_remoteAddress.sin_port));
+	} else {
+		AirReceiverLog(@"NTP timing server listening on UDP %u; no client timingPort supplied",
+					   self.localPort);
+	}
 	return YES;
 }
 

@@ -24,6 +24,7 @@
 
 static const NSUInteger AirPlayMaximumHeaderSize = 65536;
 static const NSUInteger AirPlayMaximumBodySize = 1024 * 1024;
+static const uint16_t AirPlayServerPort = 7000;
 
 static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 	const volatile unsigned char *leftByte = (const volatile unsigned char *)left;
@@ -89,7 +90,7 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 	struct sockaddr_in address;
 	address.sin_len = sizeof(address);
 	address.sin_family = AF_INET;
-	address.sin_port = htons(7000);
+	address.sin_port = htons(AirPlayServerPort);
 	address.sin_addr.s_addr = htonl(INADDR_ANY);
 	for (NSUInteger index = 0; index < sizeof(address.sin_zero); index++) {
 		address.sin_zero[index] = 0;
@@ -149,7 +150,8 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 		NSString *connectionTag = [NSString stringWithFormat:@"fd=%d peer=%s:%u",
 								   clientSocket, peerAddressText,
 								   (unsigned int)ntohs(peerAddress.sin_port)];
-		AirReceiverLog(@"Socket accept: %@ on TCP 7000; awaiting request bytes", connectionTag);
+		AirReceiverLog(@"Socket accept: %@ on TCP %u; awaiting request bytes",
+					   connectionTag, (unsigned int)AirPlayServerPort);
 		int enabled = 1;
 		if (setsockopt(clientSocket, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled)) < 0) {
 			AirReceiverLog(@"Socket %@ could not set SO_NOSIGPIPE: %s",
@@ -172,9 +174,12 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 	if (socketError) {
 		*socketError = savedError;
 	}
-	AirReceiverLog(@"Socket fd=%d recv (%@): %ld/%lu bytes, errno=%d (%s)",
-				   socketDescriptor, phase, (long)count, (unsigned long)length,
-				   savedError, savedError ? strerror(savedError) : "none");
+	if (count >= 0 || (savedError != EINTR && savedError != EAGAIN &&
+					   savedError != EWOULDBLOCK && savedError != ETIMEDOUT)) {
+		AirReceiverLog(@"Socket fd=%d recv (%@): %ld/%lu bytes, errno=%d (%s)",
+					   socketDescriptor, phase, (long)count, (unsigned long)length,
+					   savedError, savedError ? strerror(savedError) : "none");
+	}
 	return count;
 }
 
@@ -294,6 +299,17 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 				   reason, (unsigned long)length, (unsigned long)count, hex);
 }
 
+- (void)logUnknownRequestBody:(const void *)body length:(NSUInteger)length {
+	const uint8_t *bytes = body;
+	NSMutableString *hex = [NSMutableString string];
+	size_t count = MIN(length, (NSUInteger)64);
+	for (size_t index = 0; index < count; index++) {
+		[hex appendFormat:@"%02X%@", bytes[index], (index + 1 == count) ? @"" : @" "];
+	}
+	AirReceiverLog(@"Unsupported request body: %lu bytes; first %lu bytes: %@",
+				   (unsigned long)length, (unsigned long)count, hex);
+}
+
 - (void)handleClient:(int)clientSocket connectionTag:(NSString *)connectionTag {
 	struct timeval timeout;
 	timeout.tv_sec = 30;
@@ -314,7 +330,6 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 	AirPlayTimingSession *timingSession = nil;
 	NSData *audioKey = nil;
 	NSData *audioIVData = nil;
-	BOOL sessionSetup = NO;
 	if (!pairingSession) {
 		AirReceiverLog(@"Pairing session unavailable: %@", identityError ?: @"invalid receiver key");
 	}
@@ -334,6 +349,8 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 	BOOL continueConnection = YES;
 	NSString *closeReason = @"request loop completed";
 	NSDate *infoHoldUntil = nil;
+	NSDate *lastResponseTime = nil;
+	NSString *lastResponseMethod = nil;
 	while (continueConnection) {
 		ssize_t headerEnd = [self findHeaderEndInBuffer:buffer length:received];
 		while (headerEnd < 0 && received < AirPlayMaximumHeaderSize) {
@@ -344,22 +361,27 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 			if (count < 0 && receiveError == EINTR) {
 				continue;
 			}
-			if (count < 0 && (receiveError == EAGAIN || receiveError == EWOULDBLOCK) &&
-				infoHoldUntil && [[NSDate date] compare:infoHoldUntil] == NSOrderedAscending) {
+			if (count < 0 && (receiveError == EAGAIN || receiveError == EWOULDBLOCK ||
+							  receiveError == ETIMEDOUT)) {
 				continue;
 			}
 			if (count <= 0) {
 				if (count == 0) {
 					closeReason = @"peer closed connection while awaiting request headers";
-				} else if (infoHoldUntil &&
-						   (receiveError == EAGAIN || receiveError == EWOULDBLOCK) &&
-						   [[NSDate date] compare:infoHoldUntil] != NSOrderedAscending) {
-					closeReason = @"60-second /info diagnostic hold completed";
 				} else {
 					closeReason = [NSString stringWithFormat:@"request-header receive failed: %s",
 								   strerror(receiveError)];
 				}
-				AirReceiverLog(@"Socket %@ receive ended: %@", connectionTag, closeReason);
+				if (count == 0) {
+					if (lastResponseTime) {
+						NSTimeInterval elapsed = [[NSDate date] timeIntervalSinceDate:lastResponseTime];
+						AirReceiverLog(@"Socket %@ peer closed after %@ response; elapsed %.3f seconds",
+									   connectionTag, lastResponseMethod, elapsed);
+					}
+					AirReceiverLog(@"Socket %@ peer closed: %@", connectionTag, closeReason);
+				} else {
+					AirReceiverLog(@"Socket %@ receive ended: %@", connectionTag, closeReason);
+				}
 				continueConnection = NO;
 				break;
 			}
@@ -430,8 +452,8 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 				if (count < 0 && receiveError == EINTR) {
 					continue;
 				}
-				if (count < 0 && (receiveError == EAGAIN || receiveError == EWOULDBLOCK) &&
-					infoHoldUntil && [[NSDate date] compare:infoHoldUntil] == NSOrderedAscending) {
+				if (count < 0 && (receiveError == EAGAIN || receiveError == EWOULDBLOCK ||
+								  receiveError == ETIMEDOUT)) {
 					continue;
 				}
 				if (count <= 0) {
@@ -462,7 +484,7 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 			BOOL responseWriteFailed = NO;
 			if (AirPlayStringsEqual(method, "OPTIONS")) {
 				[self sendStatus:200 reason:@"OK" protocol:responseProtocol cseq:cseq
-					 extraHeader:@"Public: OPTIONS, GET_PARAMETER, SET_PARAMETER, SETUP, RECORD, TEARDOWN, FLUSH\r\n"
+					 extraHeader:@"Public: OPTIONS, GET_PARAMETER, SET_PARAMETER, SETUP, RECORD, TEARDOWN, FLUSH, POST\r\n"
 					contentType:nil body:nil keepAlive:keepAlive logHex:NO toSocket:clientSocket];
 			} else if (AirPlayStringsEqual(method, "GET") &&
 					   (AirPlayStringsEqual(path, "/info") || AirPlayStringsEqual(path, "/server-info"))) {
@@ -585,10 +607,6 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 					NSData *audioIV = setupRequest[@"eiv"];
 					NSError *setupError = nil;
 					NSInteger setupStatus = 400;
-					if (!encryptedKey && !audioIV && !setupRequest[@"streams"]) {
-						setupError = [NSError errorWithDomain:@"com.user.airreceiver9.setup" code:400
-							userInfo:@{NSLocalizedDescriptionKey:@"SETUP contains neither keys nor streams"}];
-					}
 					if (encryptedKey || audioIV) {
 						audioKey = nil;
 						audioIVData = nil;
@@ -631,22 +649,6 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 									(unsigned long)audioKey.length, (unsigned long)audioIV.length);
 							}
 						}
-						NSNumber *remoteTimingPort = setupRequest[@"timingPort"];
-						if (!setupError && [remoteTimingPort isKindOfClass:[NSNumber class]] &&
-							remoteTimingPort.unsignedIntegerValue > 0 &&
-							remoteTimingPort.unsignedIntegerValue <= UINT16_MAX) {
-							NSError *timingError = nil;
-							timingSession = [[AirPlayTimingSession alloc]
-								initWithPeerSocket:clientSocket
-								remotePort:(uint16_t)remoteTimingPort.unsignedIntegerValue
-								error:&timingError];
-							if (!timingSession || ![timingSession start:&timingError]) {
-								setupError = timingError ?: [NSError errorWithDomain:@"com.user.airreceiver9.setup"
-									code:500 userInfo:@{NSLocalizedDescriptionKey:
-										@"Could not start NTP timing session"}];
-								setupStatus = 500;
-							}
-						}
 					}
 
 					NSMutableArray *responseStreams = [NSMutableArray array];
@@ -656,6 +658,30 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 					if (!setupError && streamsValue && !requestStreams) {
 						setupError = [NSError errorWithDomain:@"com.user.airreceiver9.setup" code:400
 							userInfo:@{NSLocalizedDescriptionKey:@"SETUP streams is not an array"}];
+					}
+					NSNumber *remoteTimingPort = setupRequest[@"timingPort"];
+					BOOL hasRemoteTimingPort = [remoteTimingPort isKindOfClass:[NSNumber class]] &&
+						remoteTimingPort.unsignedIntegerValue > 0;
+					if (!setupError && [remoteTimingPort isKindOfClass:[NSNumber class]] &&
+						remoteTimingPort.unsignedLongLongValue > UINT16_MAX) {
+						setupError = [NSError errorWithDomain:@"com.user.airreceiver9.setup" code:400
+							userInfo:@{NSLocalizedDescriptionKey:@"SETUP timingPort is out of range"}];
+					}
+					BOOL sessionSetupRequest = requestStreams.count == 0;
+					if (!setupError && !timingSession &&
+						(sessionSetupRequest || hasRemoteTimingPort)) {
+						NSError *timingError = nil;
+						timingSession = [[AirPlayTimingSession alloc]
+							initWithPeerSocket:clientSocket
+							remotePort:(uint16_t)(hasRemoteTimingPort
+								? remoteTimingPort.unsignedIntegerValue : 0)
+							error:&timingError];
+						if (!timingSession || ![timingSession start:&timingError]) {
+							setupError = timingError ?: [NSError errorWithDomain:@"com.user.airreceiver9.setup"
+								code:500 userInfo:@{NSLocalizedDescriptionKey:
+									@"Could not start NTP timing session"}];
+							setupStatus = 500;
+						}
 					}
 					for (id streamValue in requestStreams) {
 						if (setupError) {
@@ -704,8 +730,7 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 								@"type": @110,
 								@"dataPort": @(mirrorReceiver.dataPort)
 							}];
-							sessionSetup = YES;
-							AirReceiverLog(@"SETUP mirror stream: connection ID %llu, data port %u",
+							AirReceiverLog(@"SETUP streams: type=110; connection ID %llu, data port %u",
 								connectionID.unsignedLongLongValue, mirrorReceiver.dataPort);
 						} else if (type.unsignedIntegerValue == 96) {
 							NSNumber *codec = stream[@"ct"];
@@ -737,8 +762,7 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 								@"dataPort": @(audioReceiver.dataPort),
 								@"controlPort": @(audioReceiver.controlPort)
 							}];
-							sessionSetup = YES;
-							AirReceiverLog(@"SETUP audio stream: codec %lu, data port %u, control port %u",
+							AirReceiverLog(@"SETUP streams: type=96, codec %lu, data port %u, control port %u",
 								(unsigned long)codec.unsignedIntegerValue, audioReceiver.dataPort,
 								audioReceiver.controlPort);
 						} else {
@@ -759,7 +783,6 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 						timingSession = nil;
 						audioKey = nil;
 						audioIVData = nil;
-						sessionSetup = NO;
 						NSInteger status = setupError.code >= 400 && setupError.code <= 599
 							? setupError.code : setupStatus;
 						NSString *reason = status == 501 ? @"Not Implemented" :
@@ -771,11 +794,11 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 							 logHex:NO toSocket:clientSocket];
 					} else {
 						NSMutableDictionary *setupResponse = [NSMutableDictionary dictionary];
-						if (encryptedKey && audioIV && timingSession) {
+						if (responseStreams.count == 0 && timingSession) {
 							setupResponse[@"timingPort"] = @(timingSession.localPort);
-							setupResponse[@"eventPort"] = @0;
+							setupResponse[@"eventPort"] = @(AirPlayServerPort);
 						}
-						if (requestStreams) {
+						if (requestStreams.count > 0) {
 							setupResponse[@"streams"] = responseStreams;
 						}
 						NSError *serializationError = nil;
@@ -789,7 +812,6 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 							audioReceiver = nil;
 							[timingSession stop];
 							timingSession = nil;
-							sessionSetup = NO;
 							AirReceiverLog(@"SETUP response plist serialization failed: %@",
 										   serializationError.localizedDescription ?: @"unknown error");
 							[self sendStatus:500 reason:@"Internal Server Error" protocol:responseProtocol cseq:cseq
@@ -805,17 +827,10 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 					}
 				}
 			} else if (AirPlayStringsEqual(method, "RECORD")) {
-				if (!sessionSetup) {
-					AirReceiverLog(@"RECORD rejected: SETUP has not established a mirror stream");
-					[self sendStatus:455 reason:@"Method Not Valid in This State" protocol:responseProtocol
-						cseq:cseq extraHeader:nil contentType:nil body:nil keepAlive:keepAlive
-						logHex:NO toSocket:clientSocket];
-				} else {
-					AirReceiverLog(@"RECORD success: configured stream(s) are ready");
-					[self sendStatus:200 reason:@"OK" protocol:responseProtocol cseq:cseq
-						extraHeader:nil contentType:nil body:nil keepAlive:keepAlive
-						logHex:NO toSocket:clientSocket];
-				}
+				AirReceiverLog(@"RECORD success: accepted independently of stream setup");
+				[self sendStatus:200 reason:@"OK" protocol:responseProtocol cseq:cseq
+					extraHeader:@"Audio-Latency: 11025\r\n" contentType:nil body:nil
+					keepAlive:keepAlive logHex:NO toSocket:clientSocket];
 			} else if (AirPlayStringsEqual(method, "TEARDOWN")) {
 				BOOL stopMirror = YES;
 				BOOL stopAudio = YES;
@@ -855,7 +870,6 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 					[audioReceiver stop];
 					audioReceiver = nil;
 				}
-				sessionSetup = mirrorReceiver != nil || audioReceiver != nil;
 				AirReceiverLog(@"TEARDOWN success: mirror stopped=%@, audio stopped=%@",
 					stopMirror ? @"yes" : @"no", stopAudio ? @"yes" : @"no");
 				keepAlive = infoHoldUntil &&
@@ -863,12 +877,33 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 				[self sendStatus:200 reason:@"OK" protocol:responseProtocol cseq:cseq
 					extraHeader:nil contentType:nil body:nil keepAlive:keepAlive logHex:NO
 					toSocket:clientSocket];
+			} else if (AirPlayStringsEqual(method, "GET_PARAMETER") ||
+					   AirPlayStringsEqual(method, "SET_PARAMETER") ||
+					   AirPlayStringsEqual(method, "FLUSH")) {
+				AirReceiverLog(@"%@ success: %lu-byte body accepted",
+							   [NSString stringWithUTF8String:method], (unsigned long)contentLength);
+				[self sendStatus:200 reason:@"OK" protocol:responseProtocol cseq:cseq
+					extraHeader:nil contentType:nil body:nil keepAlive:keepAlive logHex:NO
+					toSocket:clientSocket];
+			} else if (AirPlayStringsEqual(method, "POST") &&
+					   (AirPlayStringsEqual(path, "/feedback") ||
+						AirPlayStringsEqual(path, "/command") ||
+						AirPlayStringsEqual(path, "/event"))) {
+				AirReceiverLog(@"POST %s success: %lu-byte body accepted",
+							   path, (unsigned long)contentLength);
+				[self sendStatus:200 reason:@"OK" protocol:responseProtocol cseq:cseq
+					extraHeader:nil contentType:nil body:nil keepAlive:keepAlive logHex:NO
+					toSocket:clientSocket];
 			} else {
-				[self sendStatus:404 reason:@"Not Found" protocol:responseProtocol cseq:cseq
+				AirReceiverLog(@"Unsupported RTSP request: method=%s path=%s", method, path);
+				[self logUnknownRequestBody:buffer + headerEnd length:contentLength];
+				[self sendStatus:501 reason:@"Not Implemented" protocol:responseProtocol cseq:cseq
 					 extraHeader:nil contentType:nil body:nil keepAlive:keepAlive logHex:NO
 					 toSocket:clientSocket];
 			}
 
+			lastResponseTime = [NSDate date];
+			lastResponseMethod = [NSString stringWithFormat:@"%s %s", method, path];
 			size_t consumed = requestLength;
 			if (received > consumed) {
 				memmove(buffer, buffer + consumed, received - consumed);

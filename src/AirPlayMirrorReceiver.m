@@ -50,6 +50,7 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 	NSData *_pictureParameterSet;
 	uint64_t _formatTimestamp;
 	BOOL _hasPendingParameterSets;
+	BOOL _didLogFirstMirrorPacket;
 }
 
 - (BOOL)isStopped {
@@ -245,6 +246,11 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 		}
 		uint8_t packetType = packetHeader[4];
 		uint64_t rawTimestamp = AirPlayMirrorReadUInt64BE(packetHeader + 8);
+		if (!_didLogFirstMirrorPacket) {
+			_didLogFirstMirrorPacket = YES;
+			AirReceiverLog(@"mirror: first packet received (%u-byte payload, type 0x%02x)",
+						   payloadLength, packetType);
+		}
 		AirReceiverLog(@"Mirror packet type 0x%02x: %u-byte payload", packetType, payloadLength);
 		if (packetType == 0x01) {
 			[self processCodecPacket:payload timestamp:rawTimestamp];

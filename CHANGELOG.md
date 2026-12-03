@@ -1,5 +1,13 @@
 # Changelog
 
+## M5 — RTSP state and idle connection handling
+
+- Sửa nguyên nhân thiết bị thật đóng kết nối: `RECORD` luôn trả `RTSP/1.0 200 OK`, echo CSeq và gửi `Audio-Latency: 11025`, không phụ thuộc SETUP streams.
+- Session `SETUP` không có streams vẫn được chấp nhận; trả `timingPort` thực và `eventPort` trên TCP listener 7000. Hỗ trợ `GET_PARAMETER`, `SET_PARAMETER`, `FLUSH`, `POST /feedback`, `POST /command` và `POST /event`; request chưa hỗ trợ log body hex và trả 501 giữ keep-alive.
+- Idle TCP channels tiếp tục chờ theo blocking receive timeout mà không busy-loop hoặc log EAGAIN; log peer close cùng request/response gần nhất và thời gian.
+- Overlay chỉ hiển thị tối đa 200 dòng quan trọng; log chi tiết vẫn được giữ nguyên trong file. Ghi log tên stream type 110, packet mirror đầu tiên và lần đầu frame được enqueue lên `AVSampleBufferDisplayLayer`. Màn hình chờ ghi `M5 | build <id>`.
+- Bằng chứng thiết bị từ build `ca2e093`: handshake tới RECORD, nhưng server trả 455 và iPhone đóng socket. M5 sửa đúng response 455; streams/media của bản M5 vẫn cần xác minh trên iPad/iPhone thật.
+
 ## DIAG — DNS-SD /info and socket lifecycle diagnostics
 
 - Đối chiếu `raop_handler_info` cùng DNS-SD TXT builders của UxPlay; thêm AirPlay TXT `pw=false`, RAOP TXT `rhd=5.6.0.0` và `sv=false`, sửa `deviceid` sang chữ thường.

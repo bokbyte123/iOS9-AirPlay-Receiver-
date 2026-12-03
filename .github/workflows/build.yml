@@ -131,7 +131,7 @@ jobs:
           PY
           test -x "$BINARY"
           strings "$BINARY" | grep -Fx "$BUILD_ID"
-          strings "$BINARY" | grep -F 'DIAG | build'
+          strings "$BINARY" | grep -F 'M5 | build'
           strings "$BINARY" | grep -F 'airreceiver.log'
           strings "$BINARY" | grep -F 'airreceiver_key.bin'
           strings "$BINARY" | grep -F 'AirPlay TXT vs /info txtAirPlay'
@@ -151,7 +151,17 @@ jobs:
           strings "$BINARY" | grep -F 'AudioToolbox receiver ready'
           strings "$BINARY" | grep -F 'AudioConverterFillComplexBuffer failed'
           strings "$BINARY" | grep -F 'Audio RTP control packet received'
-          strings "$BINARY" | grep -F 'RECORD success'
+          strings "$BINARY" | grep -F 'RECORD success: accepted independently of stream setup'
+          strings "$BINARY" | grep -F 'Audio-Latency: 11025'
+          strings "$BINARY" | grep -F 'Unsupported RTSP request: method=%s path=%s'
+          strings "$BINARY" | grep -F 'peer closed after'
+          strings "$BINARY" | grep -F 'SETUP streams: type=110'
+          strings "$BINARY" | grep -F 'mirror: first packet received'
+          strings "$BINARY" | grep -F 'video: first frame displayed'
+          if grep -Fq 'sendStatus:455' src/AirPlayServer.m; then
+            echo "RECORD must never return RTSP 455" >&2
+            exit 1
+          fi
           strings "$BINARY" | grep -Fx 'Copy'
           strings "$BINARY" | grep -F 'generalPasteboard'
           mv "$PACKAGE" "packages/AirReceiver9-${BUILD_ID}.deb"

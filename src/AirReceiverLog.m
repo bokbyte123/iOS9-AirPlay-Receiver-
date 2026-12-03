@@ -5,6 +5,35 @@
 
 NSString * const AirReceiverLogDidWriteNotification = @"AirReceiverLogDidWriteNotification";
 
+static BOOL AirReceiverLogLineIsImportant(NSString *line) {
+	NSString *lowercaseLine = line.lowercaseString;
+	NSArray<NSString *> *markers = @[
+		@"airplay request:",
+		@" response:",
+		@"unsupported rtsp request",
+		@"unsupported request body",
+		@" failed",
+		@" failure",
+		@" error",
+		@" rejected",
+		@"peer closed",
+		@"closing socket",
+		@"pair-setup",
+		@"pair-verify",
+		@"fp-setup",
+		@"record success",
+		@"setup streams:",
+		@"mirror: first packet",
+		@"video: first frame"
+	];
+	for (NSString *marker in markers) {
+		if ([lowercaseLine containsString:marker]) {
+			return YES;
+		}
+	}
+	return NO;
+}
+
 static NSObject *AirReceiverLogLock(void) {
 	static NSObject *lock;
 	static dispatch_once_t onceToken;
@@ -29,7 +58,7 @@ NSArray<NSString *> *AirReceiverLogRecentLines(NSUInteger limit) {
 								  [NSCharacterSet newlineCharacterSet]];
 	NSMutableArray<NSString *> *nonemptyLines = [NSMutableArray arrayWithCapacity:lines.count];
 	for (NSString *line in lines) {
-		if (line.length > 0) {
+		if (line.length > 0 && AirReceiverLogLineIsImportant(line)) {
 			[nonemptyLines addObject:line];
 		}
 	}

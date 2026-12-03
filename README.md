@@ -1,6 +1,6 @@
 # AirReceiver9
 
-Ứng dụng thu AirPlay Mirroring dành cho iPad jailbreak, iOS 9.x, armv7/A5. Các đường xử lý M1–M4 đã có trong source/build, nhưng thiết bị thật hiện mới xác nhận iPhone gửi `GET /info` rồi dừng; chưa có bằng chứng M2–M4 được gọi hoặc chạy thành công.
+Ứng dụng thu AirPlay Mirroring dành cho iPad jailbreak, iOS 9.x, armv7/A5. Thiết bị thật đã xác nhận iPhone đi qua `/info`, pair-setup, pair-verify, fp-setup, SETUP phiên và RECORD. Build `ca2e093` trả `455` cho RECORD, khiến iPhone đóng kết nối; M5 sửa lỗi này. SETUP có streams và hiển thị media vẫn cần xác minh trên thiết bị thật.
 
 ## Đã triển khai
 
@@ -10,10 +10,10 @@
 - `/info` trả binary plist bằng `NSPropertyListBinaryFormat_v1_0`. Request có qualifier `txtAirPlay`/`txtRAOP` nhận TXT record dạng binary plist theo handler UxPlay; request thông tin thường nhận `deviceID`, `features`, `model`, `sourceVersion`, `name`, `pk`, `pi`, capability audio/display.
 - Ed25519 keypair được sinh một lần, tự kiểm tra chữ ký, lưu tại `/var/mobile/Library/airreceiver_key.bin` với mode `0600`; cùng public key được quảng bá trong cả mDNS TXT record và `/info`.
 - Log ghi toàn bộ bytes response `/info` dạng hex. Góc màn hình hiển thị mốc hiện hành và build ID.
-- `OPTIONS` trả danh sách method RTSP; request được log cùng `CSeq`, `Content-Type`, `Content-Length`, `Transport`, `Session`, `User-Agent` và stream/session ID (không ghi `Authorization`).
+- `OPTIONS` trả danh sách method RTSP. `GET_PARAMETER`, `SET_PARAMETER`, `FLUSH`, `TEARDOWN`, `POST /feedback`, `POST /command` và `POST /event` được chấp nhận; method/path chưa hỗ trợ trả `501` mà vẫn giữ keep-alive. Request được log cùng `CSeq`, `Content-Type`, `Content-Length`, `Transport`, `Session`, `User-Agent` và stream/session ID (không ghi `Authorization`).
 - Legacy `POST /pair-setup` (raw Ed25519 public key) và hai pha `POST /pair-verify` (X25519, Ed25519, SHA-512, AES-CTR) được triển khai theo thứ tự byte/handshake của UxPlay, không dùng SRP hoặc PIN. Pair state nằm trong TCP connection.
 - `POST /fp-setup` triển khai hai pha FairPlay v3 theo UxPlay: body 16 byte trả 142 byte, body 164 byte trả 32 byte; `ekey` 72 byte được giải mã bằng mã PlayFair thuần C. Unsupported version/malformed body trả `400` có log, không trả response giả. C code biên dịch với `-fno-objc-arc`; không dùng OpenSSL.
-- `SETUP` đọc binary plist, kiểm tra `ekey`/`eiv`, giải mã AES key qua FairPlay, kết hợp legacy X25519 secret như UxPlay, mở TCP mirror data port và trả `dataPort` trong binary plist. Hỗ trợ video stream type `110`; `RECORD` và `TEARDOWN` có xử lý state/session.
+- `SETUP` đọc binary plist, kiểm tra `ekey`/`eiv`, giải mã AES key qua FairPlay, kết hợp legacy X25519 secret như UxPlay, mở TCP mirror data port và trả `dataPort` trong binary plist. Session SETUP không có streams vẫn trả `timingPort` và `eventPort` trên listener TCP 7000; type `110` mở mirror và type `96` thiết lập audio. `RECORD` luôn trả `200 OK` và `Audio-Latency: 11025`, độc lập với thứ tự hoặc sự hiện diện streams.
 - TCP mirror reader đọc đủ header 128-byte và body nhị phân, giới hạn payload, dùng AES-CTR với key/IV SHA-256 theo `streamConnectionID`, nhận SPS/PPS, kiểm tra length-prefixed H.264 NAL và log kích thước/lỗi. Data port nhận lại kết nối sau khi client ngắt.
 - `VideoRenderer` tạo `CMVideoFormatDescription` từ SPS/PPS, dựng `CMSampleBuffer` từ AVCC NAL data với PTS chuyển từ timestamp Q32.32, đặt `kCMSampleAttachmentKey_DisplayImmediately` và hiển thị trên `AVSampleBufferDisplayLayer` với AspectFit; format được cập nhật khi SPS/PPS thay đổi.
 - Audio SETUP type `96` cho `ct=2` (ALAC) và `ct=8` (AAC-ELD) mở data/control UDP port, giải mã AES-CBC từng gói theo UxPlay, giải mã PCM bằng `AudioConverter` với codec cookie tương ứng, rồi phát qua `AudioQueue`. RTP sequence/timestamp và codec frame lỗi được log; duplicate AAC timestamps bị loại bỏ.
@@ -21,9 +21,10 @@
 - `UIBackgroundModes` bật audio background mode; audio session dùng category Playback khi AudioToolbox receiver chạy. Điều này không đảm bảo listener tiếp tục hoạt động sau khi media dừng.
 - Parser đọc header tăng dần tới 64 KiB, đọc đủ body nhị phân theo `Content-Length` (tối đa 1 MiB), giữ phần dư cho request tiếp theo trên keep-alive. Header/body bị từ chối có log độ dài và tối đa 64 byte đầu dạng hex.
 - HTTP/RTSP request lỗi được ghi nguyên nhân, trả status đúng protocol và không để `NSException` trong xử lý client làm thoát app.
-- `/var/mobile/airreceiver.log` lưu log. Chạm ba ngón hoặc nhấn giữ góc trên trái để mở 200 dòng gần nhất; overlay có `Xóa`, `Copy` và cuộn. Nút `Debug` cũ vẫn bật/tắt dòng log gần nhất.
-- Màn hình chờ và artifact CI mang build ID commit ngắn. Màn hình chờ hiện `DIAG | build <id>`; artifact tên `AirReceiver9-<commit>.deb`.
-- Mốc chẩn đoán `DIAG`: mỗi TCP accept log peer IP/port kể cả chưa có request; mọi `recv`, `send`, số byte, errno và lý do server đóng được log. Sau khi gửi `/info`, server yêu cầu keep-alive và không tự đóng kết nối trong 60 giây; nếu peer đóng trước, log `recv=0` để phân biệt.
+- `/var/mobile/airreceiver.log` lưu toàn bộ log. Chạm ba ngón hoặc nhấn giữ góc trên trái để mở tối đa 200 dòng quan trọng gần nhất (request/status, handshake, lỗi và disconnect); overlay có `Xóa`, `Copy` và cuộn. Nút `Debug` cũ vẫn bật/tắt dòng log gần nhất.
+- Màn hình chờ và artifact CI mang build ID commit ngắn. Màn hình chờ hiện `M5 | build <id>`; artifact tên `AirReceiver9-<commit>.deb`.
+- Mốc chẩn đoán `M5`: mỗi TCP accept log peer IP/port kể cả chưa có request; log các lần recv có dữ liệu, peer close, send và lỗi thật. Timeout socket không busy-loop/log spam và idle connection được giữ mở cho tới khi peer đóng. Khi peer đóng, log method cuối cùng, response trước đó và thời gian giữa response với disconnect.
+- Khi có media, log `SETUP streams: type=110`, `mirror: first packet received` và lần đầu sample được enqueue lên `AVSampleBufferDisplayLayer`. Các log đầy đủ vẫn ghi vào `/var/mobile/airreceiver.log`.
 - Thông số quảng bá chỉnh trong `src/AirPlayConfig.h`. Có khai báo profile features tương thích UxPlay cũ để tiện đổi thủ công.
 
 ## Chưa triển khai
@@ -32,7 +33,7 @@
 - Audio RTP resend/reordering chưa triển khai; control port chỉ drain/log packet. AudioQueue phát theo thứ tự nhận, không map RTP/NTP timestamps lên audio clock, nên A/V sync chưa hoàn chỉnh.
 - NTP timing session gửi probe nhưng chưa tính offset từ response; video dùng PTS chuyển đổi từ client Q32.32 và `DisplayImmediately`. Timing/A/V sync chưa được xác minh.
 - Background mode chỉ khai báo `audio` và bật audio Playback session khi receiver chạy; chưa có watchdog, LaunchDaemon hoặc bảo đảm socket còn sống sau khi dừng media. Chưa xác minh hành vi nền trên iOS 9.
-- Chưa xác minh được actual handshake, profile features hoặc video/audio trên iPad/iPhone; CI có self-test client/server pairing nhưng không chứng minh iPhone chấp nhận kết nối.
+- M5 chưa được xác minh bằng bản cài thật. Chưa có bằng chứng iPhone gửi SETUP với streams sau khi nhận RECORD 200; do đó mirror packet, frame hiển thị, audio và khả năng phát lại chưa được xác minh trên iPad/iPhone.
 
 ## Đối chiếu DNS-SD và `/info` với UxPlay
 
