@@ -97,6 +97,11 @@ jobs:
             src/AirPlayPairingSession.m lib/crypto/tweetnacl.c -framework Foundation \
             -o "$RUNNER_TEMP/pairing-selftest"
           "$RUNNER_TEMP/pairing-selftest"
+          clang -fno-objc-arc -I. tests/fairplay_selftest.c lib/fairplay_playfair.c \
+            lib/playfair/hand_garble.c lib/playfair/modified_md5.c lib/playfair/omg_hax.c \
+            lib/playfair/playfair.c lib/playfair/sap_hash.c -lm \
+            -o "$RUNNER_TEMP/fairplay-selftest"
+          "$RUNNER_TEMP/fairplay-selftest"
           BUILD_ID="$(git rev-parse --short=7 "$GITHUB_SHA")"
           printf '#ifndef AIRRECEIVER_BUILD_H\n#define AIRRECEIVER_BUILD_H\n#define AIRRECEIVER_BUILD_ID "%s"\n#endif\n' \
             "$BUILD_ID" > src/AirReceiverBuild.h
@@ -113,13 +118,15 @@ jobs:
           BINARY="$CHECK_DIR/Applications/AirReceiver9.app/AirReceiver9"
           test -x "$BINARY"
           strings "$BINARY" | grep -Fx "$BUILD_ID"
-          strings "$BINARY" | grep -F 'M2 | build'
+          strings "$BINARY" | grep -F 'M3 | build'
           strings "$BINARY" | grep -F 'airreceiver.log'
           strings "$BINARY" | grep -F 'airreceiver_key.bin'
           strings "$BINARY" | grep -F 'AirTunes/220.68'
           strings "$BINARY" | grep -F 'application/x-apple-binary-plist'
           strings "$BINARY" | grep -F 'Pair-Verify-AES-Key'
           strings "$BINARY" | grep -F 'pair-setup success'
+          strings "$BINARY" | grep -F 'fp-setup phase 1'
+          strings "$BINARY" | grep -F 'legacy FairPlay v3'
           strings "$BINARY" | grep -Fx 'Copy'
           strings "$BINARY" | grep -F 'generalPasteboard'
           mv "$PACKAGE" "packages/AirReceiver9-${BUILD_ID}.deb"

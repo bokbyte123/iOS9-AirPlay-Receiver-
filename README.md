@@ -1,6 +1,6 @@
 # AirReceiver9
 
-Ứng dụng thu AirPlay Mirroring dành cho iPad jailbreak, iOS 9.x, armv7/A5. Mốc M1 sửa response discovery `/info`; pairing, nhận media và phát vẫn đang phát triển.
+Ứng dụng thu AirPlay Mirroring dành cho iPad jailbreak, iOS 9.x, armv7/A5. M1 sửa response discovery `/info`, M2 thêm legacy pairing, M3 thêm FairPlay v3; media receive/render, audio và background vẫn đang phát triển.
 
 ## Đã triển khai
 
@@ -12,6 +12,7 @@
 - Log ghi toàn bộ bytes response `/info` dạng hex. Góc màn hình hiển thị mốc hiện hành và build ID.
 - `OPTIONS` trả danh sách method RTSP; request được log cùng `CSeq`, `Content-Type`, `Content-Length`, `Transport`, `Session`, `User-Agent` và stream/session ID (không ghi `Authorization`).
 - Legacy `POST /pair-setup` (raw Ed25519 public key) và hai pha `POST /pair-verify` (X25519, Ed25519, SHA-512, AES-CTR) được triển khai theo thứ tự byte/handshake của UxPlay, không dùng SRP hoặc PIN. Pair state nằm trong TCP connection.
+- `POST /fp-setup` triển khai hai pha FairPlay v3 theo UxPlay: body 16 byte trả 142 byte, body 164 byte trả 32 byte; `ekey` 72 byte được giải mã bằng mã PlayFair thuần C. Unsupported version/malformed body trả `400` có log, không trả response giả. C code biên dịch với `-fno-objc-arc`; không dùng OpenSSL.
 - Parser đọc header tăng dần tới 64 KiB, đọc đủ body nhị phân theo `Content-Length` (tối đa 1 MiB), giữ phần dư cho request tiếp theo trên keep-alive. Header/body bị từ chối có log độ dài và tối đa 64 byte đầu dạng hex.
 - HTTP/RTSP request lỗi được ghi nguyên nhân, trả status đúng protocol và không để `NSException` trong xử lý client làm thoát app.
 - `/var/mobile/airreceiver.log` lưu log. Chạm ba ngón hoặc nhấn giữ góc trên trái để mở 200 dòng gần nhất; overlay có `Xóa`, `Copy` và cuộn. Nút `Debug` cũ vẫn bật/tắt dòng log gần nhất.
@@ -20,7 +21,7 @@
 
 ## Chưa triển khai
 
-- `POST /fp-setup` cần FairPlay v2/v3; hiện chưa triển khai và trả mã lỗi thay vì sinh phản hồi giả. Chưa có fallback features tự động: thay profile quảng bá không thể sửa handshake chưa có.
+- FairPlay v2 chưa hỗ trợ; FairPlay v3 self-test kiểm tra response setup/handshake và trạng thái version, nhưng ekey decrypt chưa có captured vector test và chưa được xác minh với iPhone thật. Chưa có fallback features tự động: thay profile quảng bá không thể sửa handshake chưa có.
 - `SETUP`, `RECORD`, data socket và giải mã/display H.264 chưa có. Vì vậy không có log kích thước NAL, SPS/PPS hay decode error từ luồng thực.
 - Audio ALAC/AAC-ELD, đồng bộ audio/video, UIBackgroundModes, watchdog và LaunchDaemon chưa có. Chạy ứng dụng foreground; iOS có thể suspend khi chuyển nền.
 - Chưa xác minh được actual handshake, profile features hoặc video/audio trên iPad/iPhone; CI có self-test client/server pairing nhưng không chứng minh iPhone chấp nhận kết nối.
@@ -46,7 +47,12 @@ Nếu receiver không xuất hiện, xác nhận cả hai thiết bị cùng Wi-
 
 ## Chưa thực hiện
 
-- FairPlay (`/fp-setup`) và xác thực iPhone thật để xác nhận cặp legacy pairing bắt đầu gửi hình.
+- Xác thực FairPlay/legacy pairing với iPhone thật; FairPlay v2 chưa hỗ trợ.
 - SETUP/RECORD/TEARDOWN, data port, giải mã luồng H.264, hiển thị video và xử lý audio.
 - Chạy nền, watchdog và LaunchDaemon.
 - Chưa có thiết bị iOS 9/16.7 trong môi trường Codespaces để xác minh iPhone chấp nhận response `/info`, gửi `POST /pair-setup` và hoàn tất `/pair-verify`.
+
+## Mã nguồn bên thứ ba
+
+- `lib/playfair/` và FairPlay v3 handler được port từ UxPlay (FDH2/UxPlay); xem `LICENSE` và `lib/playfair/LICENSE.md`. FairPlay handler LGPL-2.1-or-later; PlayFair sources GPL-3.0.
+- Port này chỉ bật luồng FairPlay v3. FairPlay v2 của UxPlay phụ thuộc OpenSSL và không được đưa vào; body version 2 bị từ chối tường minh.

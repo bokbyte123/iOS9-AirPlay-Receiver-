@@ -31,3 +31,11 @@
 - Pairing state tồn tại trong một TCP connection; request malformed trả `400`, chữ ký sai trả `470`, lỗi crypto trả `500`, đều có CSeq/protocol status line và log nguyên nhân.
 - Bổ sung self-test trên CI mô phỏng client-side pairing và xác minh chữ ký cả hai chiều. Không thay thế kiểm tra iPhone thật; FairPlay vẫn chưa có.
 - Màn hình chờ hiển thị `M2` cùng build ID.
+
+## M3 — FairPlay v3
+
+- Vendor PlayFair C sources từ UxPlay, giữ license/attribution, bỏ phụ thuộc OpenSSL và biên dịch phần C với `-fno-objc-arc`.
+- Triển khai `/fp-setup` v3: pha 1 nhận 16 byte/trả 142 byte; pha 2 nhận 164 byte/trả 32 byte; wrapper giải mã `ekey` 72 byte thành khóa 16 byte để dùng ở SETUP.
+- Request sai hoặc version chưa hỗ trợ trả `400` và log nguyên nhân; endpoint `/fp-setup` không còn trả `501`.
+- Thêm CI self-test cho bốn mode pha 1, định dạng phản hồi pha 2 và từ chối version 2. Chưa có vector thực để xác minh kết quả giải mã `ekey`, và chưa xác minh với thiết bị Apple thật.
+- Màn hình chờ hiển thị `M3` cùng build ID.

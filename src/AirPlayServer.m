@@ -1,5 +1,6 @@
 #import "AirPlayServer.h"
 #import "AirPlayPairingSession.h"
+#import "AirPlayFairPlaySession.h"
 #import "AirReceiverIdentity.h"
 #import "AirReceiverLog.h"
 #import "Discovery.h"
@@ -245,8 +246,12 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 	NSData *receiverSecretKey = [AirReceiverIdentity secretKeyData:&identityError];
 	AirPlayPairingSession *pairingSession = receiverSecretKey
 		? [[AirPlayPairingSession alloc] initWithReceiverSecretKey:receiverSecretKey] : nil;
+	AirPlayFairPlaySession *fairPlaySession = [[AirPlayFairPlaySession alloc] init];
 	if (!pairingSession) {
 		AirReceiverLog(@"Pairing session unavailable: %@", identityError ?: @"invalid receiver key");
+	}
+	if (!fairPlaySession) {
+		AirReceiverLog(@"FairPlay session allocation failed");
 	}
 
 	size_t capacity = AirPlayMaximumHeaderSize + AirPlayMaximumBodySize;
@@ -403,9 +408,43 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 						 extraHeader:nil contentType:nil body:nil
 						 keepAlive:keepAlive logHex:NO toSocket:clientSocket];
 				}
-			} else if (AirPlayStringsEqual(path, "/fp-setup") || AirPlayStringsEqual(method, "SETUP") ||
-					   AirPlayStringsEqual(method, "RECORD") || AirPlayStringsEqual(method, "TEARDOWN")) {
-				NSString *reason = @"Pairing, FairPlay, and media transport are not implemented";
+			} else if (AirPlayStringsEqual(path, "/fp-setup")) {
+				NSData *requestBody = [NSData dataWithBytes:buffer + headerEnd length:contentLength];
+				NSError *fairPlayError = nil;
+				NSData *responseBody = nil;
+				if (requestBody.length == 16) {
+					AirReceiverLog(@"fp-setup phase 1: request body %lu bytes",
+								   (unsigned long)requestBody.length);
+					responseBody = [fairPlaySession handleSetup:requestBody error:&fairPlayError];
+				} else if (requestBody.length == 164) {
+					AirReceiverLog(@"fp-setup phase 2: request body %lu bytes",
+								   (unsigned long)requestBody.length);
+					responseBody = [fairPlaySession handleHandshake:requestBody error:&fairPlayError];
+				} else {
+					fairPlayError = [NSError errorWithDomain:@"com.user.airreceiver9.fairplay"
+														 code:400
+													 userInfo:@{NSLocalizedDescriptionKey:
+														 @"fp-setup body must be 16 or 164 bytes"}];
+				}
+				if (responseBody) {
+					AirReceiverLog(@"fp-setup success: sent %lu-byte FairPlay response",
+								   (unsigned long)responseBody.length);
+					[self sendStatus:200 reason:@"OK" protocol:responseProtocol cseq:cseq
+						 extraHeader:nil contentType:@"application/octet-stream" body:responseBody
+						 keepAlive:keepAlive logHex:NO toSocket:clientSocket];
+				} else {
+					NSInteger status = fairPlayError.code >= 400 && fairPlayError.code <= 599
+						? fairPlayError.code : 500;
+					NSString *reason = status == 400 ? @"Bad Request" : @"Internal Server Error";
+					AirReceiverLog(@"fp-setup failed (%ld): %@", (long)status,
+								   fairPlayError.localizedDescription ?: @"unknown FairPlay error");
+					[self sendStatus:status reason:reason protocol:responseProtocol cseq:cseq
+						 extraHeader:nil contentType:nil body:nil keepAlive:keepAlive
+						 logHex:NO toSocket:clientSocket];
+				}
+			} else if (AirPlayStringsEqual(method, "SETUP") || AirPlayStringsEqual(method, "RECORD") ||
+					   AirPlayStringsEqual(method, "TEARDOWN")) {
+				NSString *reason = @"Media transport is not implemented";
 				NSString *requestMethod = [NSString stringWithUTF8String:method];
 				AirReceiverLog(@"Handshake failure: %@ %s: %@", requestMethod, path, reason);
 				[self sendStatus:501 reason:@"Not Implemented" protocol:responseProtocol cseq:cseq
