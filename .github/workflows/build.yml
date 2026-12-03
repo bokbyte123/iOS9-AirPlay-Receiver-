@@ -139,7 +139,7 @@ jobs:
           strings "$BINARY" | grep -F 'Socket accept:'
           strings "$BINARY" | grep -F 'Socket fd=%d recv'
           strings "$BINARY" | grep -F 'Socket fd=%d send'
-          strings "$BINARY" | grep -F '60-second /info diagnostic hold completed'
+          strings "$BINARY" | grep -F 'peer closed: %@'
           strings "$BINARY" | grep -F 'AirTunes/220.68'
           strings "$BINARY" | grep -F 'application/x-apple-binary-plist'
           strings "$BINARY" | grep -F 'Pair-Verify-AES-Key'
