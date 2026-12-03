@@ -53,18 +53,17 @@ static void AirReceiverLogTXTRecord(NSData *data, NSString *serviceName,
 	uint16_t count = TXTRecordGetCount((uint16_t)data.length, data.bytes);
 	for (uint16_t index = 0; index < count; index++) {
 		char key[256] = {0};
-		uint16_t keyLength = 0;
 		uint8_t valueLength = 0;
 		const void *value = NULL;
 		DNSServiceErrorType error = TXTRecordGetItemAtIndex((uint16_t)data.length, data.bytes,
-														 index, &keyLength, key,
+														 index, (uint16_t)sizeof(key), key,
 														 &valueLength, &value);
 		if (error != kDNSServiceErr_NoError) {
 			AirReceiverLog(@"DNS-SD TXT decode failed at index %u: %d",
 						   (unsigned int)index, error);
 			continue;
 		}
-		key[MIN((NSUInteger)keyLength, sizeof(key) - 1)] = '\0';
+		key[sizeof(key) - 1] = '\0';
 		NSString *keyString = [NSString stringWithUTF8String:key] ?: @"(invalid key)";
 		NSString *valueString = [[NSString alloc] initWithBytes:value
 														length:valueLength
@@ -88,16 +87,15 @@ static NSDictionary<NSString *, NSData *> *AirReceiverTXTRecordValues(NSData *da
 	uint16_t count = TXTRecordGetCount((uint16_t)data.length, data.bytes);
 	for (uint16_t index = 0; index < count; index++) {
 		char key[256] = {0};
-		uint16_t keyLength = 0;
 		uint8_t valueLength = 0;
 		const void *value = NULL;
 		DNSServiceErrorType error = TXTRecordGetItemAtIndex((uint16_t)data.length, data.bytes,
-														 index, &keyLength, key,
+														 index, (uint16_t)sizeof(key), key,
 														 &valueLength, &value);
 		if (error != kDNSServiceErr_NoError) {
 			continue;
 		}
-		key[MIN((NSUInteger)keyLength, sizeof(key) - 1)] = '\0';
+		key[sizeof(key) - 1] = '\0';
 		NSString *keyString = [NSString stringWithUTF8String:key];
 		if (keyString) {
 			values[keyString] = [NSData dataWithBytes:value length:valueLength];
