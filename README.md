@@ -8,14 +8,15 @@
 - Đăng ký `_airplay._tcp` và `_raop._tcp` bằng `DNSServiceRegister`, cùng TXT record tương thích với giá trị dùng trong UxPlay.
 - Mở HTTP/TCP cổng 7000; `GET /info` và `GET /server-info` trả thông tin plist.
 - `OPTIONS` trả danh sách method RTSP; request được log cùng `CSeq`, `Content-Type`, `Content-Length`, `Transport`, `Session`, `User-Agent` và stream/session ID (không ghi `Authorization`).
-- HTTP/RTSP request lỗi được ghi nguyên nhân, trả status đúng protocol, giới hạn body 1 MiB và không để `NSException` trong xử lý client làm thoát app.
+- Parser đọc header tăng dần tới 64 KiB, đọc đủ body nhị phân theo `Content-Length` (tối đa 1 MiB), giữ phần dư cho request tiếp theo trên keep-alive. Header/body bị từ chối có log độ dài và tối đa 64 byte đầu dạng hex.
+- HTTP/RTSP request lỗi được ghi nguyên nhân, trả status đúng protocol và không để `NSException` trong xử lý client làm thoát app.
 - `/var/mobile/airreceiver.log` lưu log. Chạm ba ngón hoặc nhấn giữ góc trên trái để mở 200 dòng gần nhất; overlay có `Xóa`, `Copy` và cuộn. Nút `Debug` cũ vẫn bật/tắt dòng log gần nhất.
 - Màn hình chờ và artifact CI mang build ID commit ngắn. Artifact tên `AirReceiver9-<commit>.deb`.
 - Thông số quảng bá chỉnh trong `src/AirPlayConfig.h`. Có khai báo profile features tương thích UxPlay cũ để tiện đổi thủ công.
 
 ## Chưa triển khai — không thể bắt đầu chiếu
 
-- `POST /pair-setup` và `/pair-verify` cần Ed25519/X25519, xác thực chữ ký và quản lý transient session; hiện trả `501 Not Implemented`.
+- `POST /pair-setup` và `/pair-verify` cần Ed25519/X25519, xác thực chữ ký và quản lý transient session; chưa triển khai.
 - `POST /fp-setup` cần FairPlay v2/v3; hiện trả `501 Not Implemented`. Không tạo khóa/mã hóa giả và chưa có fallback features tự động: thay profile quảng bá không thể sửa handshake chưa có.
 - `SETUP`, `RECORD`, data socket và giải mã/display H.264 chưa có. Vì vậy không có log kích thước NAL, SPS/PPS hay decode error từ luồng thực.
 - Audio ALAC/AAC-ELD, đồng bộ audio/video, UIBackgroundModes, watchdog và LaunchDaemon chưa có. Chạy ứng dụng foreground; iOS có thể suspend khi chuyển nền.

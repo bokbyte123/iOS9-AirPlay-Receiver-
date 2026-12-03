@@ -11,6 +11,6 @@
 ## Giai đoạn 2–4 — diagnostics / partial
 
 - Thêm log overlay cảm ứng ba ngón/nhấn giữ góc, giới hạn hiển thị 200 dòng, `Xóa`, `Copy`.
-- Ghi request/header chính, response status và nguyên nhân request lỗi; phân biệt status line RTSP/HTTP, xử lý request body có giới hạn và bắt lỗi Objective-C theo từng socket.
+- Ghi request/header chính, response status và nguyên nhân request lỗi; phân biệt status line RTSP/HTTP, đọc header tối đa 64 KiB, body nhị phân tối đa 1 MiB, hỗ trợ nhiều request keep-alive và log hex khi từ chối request.
 - Thêm build ID ở màn hình chờ và artifact mang commit ngắn; thêm `AirPlayConfig.h` cho các TXT record chính.
 - Pairing, FairPlay, H.264 receive/decode/display, audio, background mode và watchdog vẫn chưa được triển khai. Không coi các giai đoạn này là hoàn tất.
