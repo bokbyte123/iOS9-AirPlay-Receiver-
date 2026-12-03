@@ -241,6 +241,13 @@ static void AirPlayPairingAdvanceCounter(uint8_t counter[16], uint32_t blocks) {
 	return [NSData data];
 }
 
+- (NSData *)sharedSecretForActiveSession {
+	if (!self.pairVerifyComplete) {
+		return nil;
+	}
+	return [NSData dataWithBytes:_sharedSecret length:sizeof(_sharedSecret)];
+}
+
 - (void)dealloc {
 	memset(_serverPrivateKey, 0, sizeof(_serverPrivateKey));
 	memset(_serverPublicKey, 0, sizeof(_serverPublicKey));

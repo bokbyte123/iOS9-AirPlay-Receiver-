@@ -2,6 +2,7 @@
 #import "AirReceiverBuild.h"
 #import "AirReceiverLog.h"
 #import "Discovery.h"
+#import "VideoRenderer.h"
 
 @interface ReceiverViewController ()
 @property (nonatomic, strong) UILabel *statusLabel;
@@ -10,7 +11,9 @@
 @property (nonatomic, strong) UILabel *debugLabel;
 @property (nonatomic, strong) UIView *logOverlay;
 @property (nonatomic, strong) UITextView *logTextView;
+@property (nonatomic, strong) VideoRenderer *videoRenderer;
 @property (nonatomic, assign) BOOL debugEnabled;
+@property (nonatomic, assign) BOOL videoPlaying;
 @end
 
 @implementation ReceiverViewController
@@ -18,6 +21,11 @@
 - (void)viewDidLoad {
 	[super viewDidLoad];
 	self.view.backgroundColor = [UIColor blackColor];
+
+	self.videoRenderer = [[VideoRenderer alloc] initWithFrame:CGRectZero];
+	self.videoRenderer.hidden = YES;
+	self.videoRenderer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+	[self.view addSubview:self.videoRenderer];
 
 	self.statusLabel = [[UILabel alloc] initWithFrame:CGRectZero];
 	self.statusLabel.text = [NSString stringWithFormat:@"Đang chờ kết nối\n%@", [Discovery displayName]];
@@ -29,7 +37,7 @@
 	[self.view addSubview:self.statusLabel];
 
 	self.buildLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-	self.buildLabel.text = [NSString stringWithFormat:@"M3 | build %s", AIRRECEIVER_BUILD_ID];
+	self.buildLabel.text = [NSString stringWithFormat:@"M4 | build %s", AIRRECEIVER_BUILD_ID];
 	self.buildLabel.textColor = [UIColor colorWithWhite:0.65 alpha:1.0];
 	self.buildLabel.font = [UIFont systemFontOfSize:11.0];
 	self.buildLabel.textAlignment = NSTextAlignmentRight;
@@ -52,6 +60,18 @@
 											 selector:@selector(logDidWrite:)
 												 name:AirReceiverLogDidWriteNotification
 											   object:nil];
+	[[NSNotificationCenter defaultCenter] addObserver:self
+											 selector:@selector(videoFormatDidChange:)
+												 name:AirPlayVideoFormatNotification
+											   object:nil];
+	[[NSNotificationCenter defaultCenter] addObserver:self
+											 selector:@selector(videoFrameDidArrive:)
+												 name:AirPlayVideoFrameNotification
+											   object:nil];
+	[[NSNotificationCenter defaultCenter] addObserver:self
+											 selector:@selector(videoDidReset:)
+												 name:AirPlayVideoResetNotification
+											   object:nil];
 
 	UITapGestureRecognizer *threeFingerTap =
 		[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(showLogOverlay)];
@@ -69,6 +89,7 @@
 - (void)viewDidLayoutSubviews {
 	[super viewDidLayoutSubviews];
 	CGRect bounds = self.view.bounds;
+	self.videoRenderer.frame = bounds;
 	self.statusLabel.frame = bounds;
 	self.buildLabel.frame = CGRectMake(MAX(12.0, CGRectGetWidth(bounds) - 145.0), 8.0, 133.0, 20.0);
 	self.debugButton.frame = CGRectMake(MAX(0.0, CGRectGetWidth(bounds) - 130.0),
@@ -77,6 +98,58 @@
 	self.debugLabel.frame = CGRectMake(12.0, MAX(20.0, CGRectGetHeight(bounds) - 82.0),
 									   MAX(0.0, CGRectGetWidth(bounds) - 150.0), 72.0);
 	self.logOverlay.frame = bounds;
+}
+
+- (BOOL)prefersStatusBarHidden {
+	return self.videoPlaying;
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+	return UIInterfaceOrientationMaskAllButUpsideDown;
+}
+
+- (void)videoFormatDidChange:(NSNotification *)notification {
+	NSData *sps = notification.userInfo[@"sps"];
+	NSData *pps = notification.userInfo[@"pps"];
+	if (![sps isKindOfClass:[NSData class]] || ![pps isKindOfClass:[NSData class]]) {
+		return;
+	}
+	[self.videoRenderer setSequenceParameterSet:sps pictureParameterSet:pps];
+}
+
+- (void)videoFrameDidArrive:(NSNotification *)notification {
+	NSData *data = notification.userInfo[@"data"];
+	NSNumber *timestamp = notification.userInfo[@"timestamp"];
+	if (![data isKindOfClass:[NSData class]] || ![timestamp isKindOfClass:[NSNumber class]]) {
+		return;
+	}
+	[self.videoRenderer displayAVCCData:data
+			 presentationTimeNanoseconds:timestamp.unsignedLongLongValue];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		self.videoPlaying = YES;
+		self.videoRenderer.hidden = NO;
+		self.statusLabel.hidden = YES;
+		self.buildLabel.hidden = YES;
+		self.debugButton.hidden = YES;
+		self.debugLabel.hidden = YES;
+		[UIApplication sharedApplication].idleTimerDisabled = YES;
+		[self setNeedsStatusBarAppearanceUpdate];
+	});
+}
+
+- (void)videoDidReset:(NSNotification *)notification {
+	(void)notification;
+	[self.videoRenderer reset];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		self.videoPlaying = NO;
+		self.videoRenderer.hidden = YES;
+		self.statusLabel.hidden = NO;
+		self.buildLabel.hidden = NO;
+		self.debugButton.hidden = NO;
+		self.debugLabel.hidden = !self.debugEnabled;
+		[UIApplication sharedApplication].idleTimerDisabled = NO;
+		[self setNeedsStatusBarAppearanceUpdate];
+	});
 }
 
 - (void)handleCornerPress:(UILongPressGestureRecognizer *)recognizer {

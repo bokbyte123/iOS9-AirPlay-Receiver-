@@ -39,3 +39,12 @@
 - Request sai hoặc version chưa hỗ trợ trả `400` và log nguyên nhân; endpoint `/fp-setup` không còn trả `501`.
 - Thêm CI self-test cho bốn mode pha 1, định dạng phản hồi pha 2 và từ chối version 2. Chưa có vector thực để xác minh kết quả giải mã `ekey`, và chưa xác minh với thiết bị Apple thật.
 - Màn hình chờ hiển thị `M3` cùng build ID.
+
+## M4 — SETUP/RECORD và H.264 video path
+
+- Đọc SETUP binary plist, xác thực ekey/eiv, giải mã FairPlay key, áp dụng hash SHA-256 với legacy X25519 secret khi Pair-Verify đã hoàn tất, rồi trả `dataPort` trong plist.
+- Mở TCP mirror listener, nhận packet 128-byte header + payload theo framing UxPlay, dẫn xuất AES-CTR key/IV từ `streamConnectionID`, giới hạn kích thước, log packet/NAL và parse SPS/PPS.
+- Tạo `CMVideoFormatDescription`/`CMSampleBuffer` từ SPS/PPS và AVCC NAL units; hiển thị bằng `AVSampleBufferDisplayLayer` AspectFit, xử lý thay đổi format, disconnect/reconnect và TEARDOWN.
+- Thêm UDP timing port và NTP probes; offset chưa được tính từ phản hồi, sample dùng DisplayImmediately.
+- `RECORD` chấp nhận sau video SETUP; stream audio type 96 trả `501` rõ ràng. Audio decoder, A/V sync, background mode, watchdog/daemon còn thiếu.
+- Màn hình chờ hiển thị `M4` cùng build ID. Build/package CI không thay thế test AirPlay trên thiết bị thật; FairPlay ekey và video chưa được xác minh trên iPhone/iPad.
