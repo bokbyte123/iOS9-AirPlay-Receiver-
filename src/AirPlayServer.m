@@ -457,11 +457,11 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 		} mutableCopy];
 		if (cseq.length > 0) {
 			NSDictionary *audioLatency = @{
-			@"type": @100, @"inputLatencyMicros": @0, @"outputLatencyMicros": @0,
+			@"type": @100, @"inputLatencyMicros": @0, @"outputLatencyMicros": @NO,
 			@"audioType": @"default"
 			};
 			NSDictionary *audioLatencyAlt = @{
-			@"type": @101, @"inputLatencyMicros": @0, @"outputLatencyMicros": @0,
+			@"type": @101, @"inputLatencyMicros": @0, @"outputLatencyMicros": @NO,
 			@"audioType": @"default"
 			};
 			NSDictionary *audioFormat = @{
@@ -474,7 +474,8 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 			@"uuid": @"e0ff8a27-6738-3d56-8a16-cc53aacee925",
 			@"widthPhysical": @0, @"heightPhysical": @0, @"width": @1024, @"height": @768,
 			@"widthPixels": @1024, @"heightPixels": @768, @"rotation": @NO,
-			@"refreshRate": @60.0, @"maxFPS": @60, @"overscanned": @NO, @"features": @14
+			@"refreshRate": @(1.0 / 60.0), @"maxFPS": @30,
+			@"overscanned": @NO, @"features": @14
 			};
 			info[@"initialVolume"] = @0.0;
 			info[@"audioLatencies"] = @[audioLatency, audioLatencyAlt];
