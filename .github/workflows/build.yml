@@ -120,6 +120,15 @@ jobs:
           dpkg-deb -x "$PACKAGE" "$CHECK_DIR"
           BINARY="$CHECK_DIR/Applications/AirReceiver9.app/AirReceiver9"
           plutil -lint "$CHECK_DIR/Applications/AirReceiver9.app/Info.plist"
+          python3 - "$CHECK_DIR/Applications/AirReceiver9.app/Info.plist" <<'PY'
+          import plistlib
+          import sys
+
+          with open(sys.argv[1], "rb") as info_file:
+              info = plistlib.load(info_file)
+          if "audio" not in info.get("UIBackgroundModes", []):
+              raise SystemExit("Packaged Info.plist is missing UIBackgroundModes=audio")
+          PY
           test -x "$BINARY"
           strings "$BINARY" | grep -Fx "$BUILD_ID"
           strings "$BINARY" | grep -F 'M4 | build'
