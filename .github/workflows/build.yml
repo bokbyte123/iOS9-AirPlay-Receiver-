@@ -22,9 +22,11 @@ jobs:
           echo "THEOS=$THEOS" >> "$GITHUB_ENV"
           git clone --recursive https://github.com/theos/theos.git "$THEOS"
           git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$RUNNER_TEMP/sdks"
-          git -C "$RUNNER_TEMP/sdks" sparse-checkout set iPhoneOS9.3.sdk
+          git -C "$RUNNER_TEMP/sdks" sparse-checkout set iPhoneOS9.3.sdk iPhoneOS10.3.sdk/usr/lib/system
           mkdir -p "$THEOS/sdks"
           cp -R "$RUNNER_TEMP/sdks/iPhoneOS9.3.sdk" "$THEOS/sdks/"
+          cp "$RUNNER_TEMP/sdks/iPhoneOS10.3.sdk/usr/lib/system/liblaunch.tbd" \
+            "$THEOS/sdks/iPhoneOS9.3.sdk/usr/lib/system/"
 
       - name: Build package
         shell: bash
