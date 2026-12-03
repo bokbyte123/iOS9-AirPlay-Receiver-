@@ -28,6 +28,41 @@ jobs:
           cp "$RUNNER_TEMP/sdks/iPhoneOS10.3.sdk/usr/lib/system/liblaunch.tbd" \
             "$THEOS/sdks/iPhoneOS9.3.sdk/usr/lib/system/"
 
+      - name: Restrict iOS SDK stubs to device architectures
+        shell: bash
+        run: |
+          python3 - "$THEOS/sdks/iPhoneOS9.3.sdk" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          sdk = pathlib.Path(sys.argv[1])
+          stubs = list(sdk.rglob("*.tbd"))
+          if not stubs:
+              raise SystemExit("No text-based stubs found in the iOS 9.3 SDK")
+
+          changed = 0
+          archs_pattern = re.compile(r"(?m)^(\s*(?:-\s*)?archs:\s*)\[([^\]]*)\]")
+          for stub in stubs:
+              content = stub.read_text()
+
+              def device_architectures(match):
+                  architectures = [item.strip() for item in match.group(2).split(",")]
+                  filtered = [item for item in architectures if item not in {"i386", "x86_64"}]
+                  return match.group(1) + "[" + ", ".join(filtered) + "]"
+
+              updated = archs_pattern.sub(device_architectures, content)
+              if updated != content:
+                  stub.write_text(updated)
+                  changed += 1
+
+          print(f"Removed simulator architecture slices from {changed} SDK stubs")
+          if re.search(r"(?m)^\s*(?:-\s*)?archs:\s*\[[^\]]*\b(?:i386|x86_64)\b", "\n".join(
+              stub.read_text() for stub in stubs
+          )):
+              raise SystemExit("Simulator architecture remains in an iOS device SDK stub")
+          PY
+
       - name: Build package
         shell: bash
         run: |
