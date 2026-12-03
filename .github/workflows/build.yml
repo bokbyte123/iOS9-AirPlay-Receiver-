@@ -74,7 +74,7 @@ jobs:
               raise SystemExit("Malformed libSystem exports in the iOS 9.3 SDK")
           symbols = system_content[symbols_insert:symbols_end]
           missing_symbols = [
-              symbol for symbol in ("_memcmp", "_memcpy", "_memset")
+              symbol for symbol in ("_memcmp", "_memcpy", "_memset", "_memset_pattern16")
               if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(symbol)}(?![A-Za-z0-9_])", symbols)
           ]
           if missing_symbols:
