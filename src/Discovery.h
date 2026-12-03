@@ -9,6 +9,7 @@
 + (NSData *)publicKeyData;
 + (NSData *)airplayTXTRecordData;
 + (NSData *)raopTXTRecordData;
++ (void)logAirPlayTXTComparisonWithInfoData:(NSData *)infoData;
 
 - (void)start;
 - (void)stop;

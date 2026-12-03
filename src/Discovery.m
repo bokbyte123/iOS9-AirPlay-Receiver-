@@ -14,6 +14,119 @@ static NSString * const AirPlayFeatures = @AIRPLAY_CONFIG_FEATURES_PRIMARY;
 static NSString * const AirPlayFlags = @AIRPLAY_CONFIG_FLAGS;
 static NSString * const AirPlayDeviceUUID = @"2e388006-13ba-4041-9a67-25dd4a43d536";
 
+static NSData *AirPlayTXTRecordData(NSDictionary<NSString *, NSString *> *values) {
+	TXTRecordRef record;
+	TXTRecordCreate(&record, 0, NULL);
+	NSArray<NSString *> *keys = [[values allKeys] sortedArrayUsingSelector:@selector(compare:)];
+	for (NSString *key in keys) {
+		const char *keyBytes = key.UTF8String;
+		const char *valueBytes = values[key].UTF8String;
+		if (!keyBytes || !valueBytes || strlen(valueBytes) > UINT8_MAX) {
+			AirReceiverLog(@"Invalid DNS-SD TXT value for key %@", key);
+			TXTRecordDeallocate(&record);
+			return nil;
+		}
+		DNSServiceErrorType error = TXTRecordSetValue(&record, keyBytes, (uint8_t)strlen(valueBytes), valueBytes);
+		if (error != kDNSServiceErr_NoError) {
+			AirReceiverLog(@"TXTRecordSetValue(%@) failed: %d", key, error);
+			TXTRecordDeallocate(&record);
+			return nil;
+		}
+	}
+	NSData *data = [NSData dataWithBytes:TXTRecordGetBytesPtr(&record)
+								  length:TXTRecordGetLength(&record)];
+	TXTRecordDeallocate(&record);
+	return data;
+}
+
+static void AirReceiverLogTXTRecord(NSData *data, NSString *serviceName,
+									NSString *serviceType, uint16_t port) {
+	NSMutableString *hex = [NSMutableString stringWithCapacity:data.length * 2];
+	const uint8_t *bytes = data.bytes;
+	for (NSUInteger index = 0; index < data.length; index++) {
+		[hex appendFormat:@"%02x", bytes[index]];
+	}
+	AirReceiverLog(@"DNS-SD service %@.%@ port %u TXT hex (%lu bytes): %@",
+				   serviceName, serviceType, (unsigned int)port,
+				   (unsigned long)data.length, hex);
+
+	uint16_t count = TXTRecordGetCount((uint16_t)data.length, data.bytes);
+	for (uint16_t index = 0; index < count; index++) {
+		char key[256] = {0};
+		uint16_t keyLength = 0;
+		uint8_t valueLength = 0;
+		const void *value = NULL;
+		DNSServiceErrorType error = TXTRecordGetItemAtIndex((uint16_t)data.length, data.bytes,
+														 index, &keyLength, key,
+														 &valueLength, &value);
+		if (error != kDNSServiceErr_NoError) {
+			AirReceiverLog(@"DNS-SD TXT decode failed at index %u: %d",
+						   (unsigned int)index, error);
+			continue;
+		}
+		key[MIN((NSUInteger)keyLength, sizeof(key) - 1)] = '\0';
+		NSString *keyString = [NSString stringWithUTF8String:key] ?: @"(invalid key)";
+		NSString *valueString = [[NSString alloc] initWithBytes:value
+														length:valueLength
+													  encoding:NSUTF8StringEncoding];
+		if (valueString) {
+			AirReceiverLog(@"DNS-SD TXT %@=%@", keyString, valueString);
+		} else {
+			const uint8_t *valueBytes = value;
+			NSMutableString *valueHex = [NSMutableString string];
+			for (uint8_t byteIndex = 0; byteIndex < valueLength; byteIndex++) {
+				[valueHex appendFormat:@"%02x", valueBytes[byteIndex]];
+			}
+			AirReceiverLog(@"DNS-SD TXT %@=<%u bytes hex %@>",
+						   keyString, (unsigned int)valueLength, valueHex);
+		}
+	}
+}
+
+static NSDictionary<NSString *, NSData *> *AirReceiverTXTRecordValues(NSData *data) {
+	NSMutableDictionary<NSString *, NSData *> *values = [NSMutableDictionary dictionary];
+	uint16_t count = TXTRecordGetCount((uint16_t)data.length, data.bytes);
+	for (uint16_t index = 0; index < count; index++) {
+		char key[256] = {0};
+		uint16_t keyLength = 0;
+		uint8_t valueLength = 0;
+		const void *value = NULL;
+		DNSServiceErrorType error = TXTRecordGetItemAtIndex((uint16_t)data.length, data.bytes,
+														 index, &keyLength, key,
+														 &valueLength, &value);
+		if (error != kDNSServiceErr_NoError) {
+			continue;
+		}
+		key[MIN((NSUInteger)keyLength, sizeof(key) - 1)] = '\0';
+		NSString *keyString = [NSString stringWithUTF8String:key];
+		if (keyString) {
+			values[keyString] = [NSData dataWithBytes:value length:valueLength];
+		}
+	}
+	return values;
+}
+
+static void AirReceiverLogAirPlayTXTComparison(NSData *advertisedTXT, NSData *infoTXT) {
+	if ([advertisedTXT isEqualToData:infoTXT]) {
+		AirReceiverLog(@"AirPlay TXT vs /info txtAirPlay: MATCH (byte-for-byte)");
+		return;
+	}
+	NSDictionary<NSString *, NSData *> *advertisedValues = AirReceiverTXTRecordValues(advertisedTXT);
+	NSDictionary<NSString *, NSData *> *infoValues = AirReceiverTXTRecordValues(infoTXT);
+	NSMutableSet<NSString *> *allKeys = [NSMutableSet setWithArray:advertisedValues.allKeys];
+	for (NSString *key in infoValues) {
+		[allKeys addObject:key];
+	}
+	for (NSString *key in [[allKeys allObjects] sortedArrayUsingSelector:@selector(compare:)]) {
+		if (![advertisedValues[key] isEqualToData:infoValues[key]]) {
+			AirReceiverLog(@"AirPlay TXT vs /info txtAirPlay: MISMATCH tại khóa %@",
+						   key);
+			return;
+		}
+	}
+	AirReceiverLog(@"AirPlay TXT vs /info txtAirPlay: MISMATCH tại khóa (TXT encoding/order)");
+}
+
 @interface Discovery ()
 @property (nonatomic, assign) DNSServiceRef airplayRef;
 @property (nonatomic, assign) DNSServiceRef raopRef;
@@ -37,30 +150,6 @@ static void AirReceiverDNSServiceCallback(DNSServiceRef serviceRef,
 				   [NSString stringWithUTF8String:regtype ?: ""],
 				   [NSString stringWithUTF8String:domain ?: ""],
 				   errorCode);
-}
-
-static NSData *AirPlayTXTRecordData(NSDictionary<NSString *, NSString *> *values) {
-	TXTRecordRef record;
-	TXTRecordCreate(&record, 0, NULL);
-	for (NSString *key in values) {
-		const char *keyBytes = key.UTF8String;
-		const char *valueBytes = values[key].UTF8String;
-		if (!keyBytes || !valueBytes || strlen(valueBytes) > UINT8_MAX) {
-			AirReceiverLog(@"Invalid DNS-SD TXT value for key %@", key);
-			TXTRecordDeallocate(&record);
-			return nil;
-		}
-		DNSServiceErrorType error = TXTRecordSetValue(&record, keyBytes, (uint8_t)strlen(valueBytes), valueBytes);
-		if (error != kDNSServiceErr_NoError) {
-			AirReceiverLog(@"TXTRecordSetValue(%@) failed: %d", key, error);
-			TXTRecordDeallocate(&record);
-			return nil;
-		}
-	}
-	NSData *data = [NSData dataWithBytes:TXTRecordGetBytesPtr(&record)
-								  length:TXTRecordGetLength(&record)];
-	TXTRecordDeallocate(&record);
-	return data;
 }
 
 @implementation Discovery
@@ -93,7 +182,7 @@ static NSData *AirPlayTXTRecordData(NSDictionary<NSString *, NSString *> *values
 	NSString *compact = [self deviceIDCompact];
 	NSMutableArray *octets = [NSMutableArray arrayWithCapacity:6];
 	for (NSUInteger index = 0; index < compact.length; index += 2) {
-		[octets addObject:[compact substringWithRange:NSMakeRange(index, 2)]];
+		[octets addObject:[[compact substringWithRange:NSMakeRange(index, 2)] lowercaseString]];
 	}
 	return [octets componentsJoinedByString:@":"];
 }
@@ -125,36 +214,57 @@ static NSData *AirPlayTXTRecordData(NSDictionary<NSString *, NSString *> *values
 }
 
 + (NSData *)airplayTXTRecordData {
-	NSString *publicKey = [self publicKey];
-	if (!publicKey) {
-		return nil;
-	}
-	NSDictionary *values = @{
-		@"deviceid": [self deviceID],
-		@"features": AirPlayFeatures,
-		@"model": AirPlayModel,
-		@"srcvers": AirPlaySourceVersion,
-		@"flags": AirPlayFlags,
-		@"pk": publicKey,
-		@"pi": AirPlayDeviceUUID,
-		@"vv": @"2"
-	};
-	return AirPlayTXTRecordData(values);
+	static NSData *recordData;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		NSString *publicKey = [self publicKey];
+		if (!publicKey) {
+			return;
+		}
+		NSDictionary *values = @{
+			@"deviceid": [self deviceID],
+			@"features": AirPlayFeatures,
+			@"pw": @"false",
+			@"flags": AirPlayFlags,
+			@"model": AirPlayModel,
+			@"pk": publicKey,
+			@"pi": AirPlayDeviceUUID,
+			@"srcvers": AirPlaySourceVersion,
+			@"vv": @"2"
+		};
+		recordData = AirPlayTXTRecordData(values);
+	});
+	return recordData;
 }
 
 + (NSData *)raopTXTRecordData {
-	NSString *publicKey = [self publicKey];
-	if (!publicKey) {
-		return nil;
+	static NSData *recordData;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		NSString *publicKey = [self publicKey];
+		if (!publicKey) {
+			return;
+		}
+		NSDictionary *values = @{
+			@"txtvers": @"1", @"ch": @"2", @"cn": @"0,1,2,3", @"da": @"true",
+			@"et": @"0,3,5", @"vv": @"2", @"ft": AirPlayFeatures,
+			@"am": AirPlayModel, @"md": @"0,1,2", @"rhd": @"5.6.0.0",
+			@"pw": @"false", @"sr": @"44100", @"ss": @"16", @"sv": @"false",
+			@"tp": @"UDP", @"sf": AirPlayFlags, @"vs": AirPlaySourceVersion,
+			@"vn": @"65537", @"pk": publicKey
+		};
+		recordData = AirPlayTXTRecordData(values);
+	});
+	return recordData;
+}
+
++ (void)logAirPlayTXTComparisonWithInfoData:(NSData *)infoData {
+	NSData *advertisedTXT = [self airplayTXTRecordData];
+	if (!advertisedTXT || !infoData) {
+		AirReceiverLog(@"AirPlay TXT vs /info txtAirPlay: MISMATCH tại khóa (record unavailable)");
+		return;
 	}
-	NSDictionary *values = @{
-		@"txtvers": @"1", @"ch": @"2", @"cn": @"0,1,2,3", @"da": @"true",
-		@"et": @"0,3,5", @"md": @"0,1,2", @"pw": @"false", @"sr": @"44100",
-		@"ss": @"16", @"tp": @"UDP", @"vn": @"65537", @"vs": AirPlaySourceVersion,
-		@"am": AirPlayModel, @"sf": AirPlayFlags, @"ft": AirPlayFeatures,
-		@"pk": publicKey, @"vv": @"2"
-	};
-	return AirPlayTXTRecordData(values);
+	AirReceiverLogAirPlayTXTComparison(advertisedTXT, infoData);
 }
 
 - (void)start {
@@ -196,6 +306,7 @@ static NSData *AirPlayTXTRecordData(NSDictionary<NSString *, NSString *> *values
 		return;
 	}
 
+	AirReceiverLogTXTRecord(airplayTXT, [Discovery displayName], @"_airplay._tcp", 7000);
 	DNSServiceErrorType error = DNSServiceRegister(&_airplayRef, 0, kDNSServiceInterfaceIndexAny,
 												  [[Discovery displayName] UTF8String], "_airplay._tcp",
 												  NULL, NULL, htons(7000),
@@ -216,6 +327,7 @@ static NSData *AirPlayTXTRecordData(NSDictionary<NSString *, NSString *> *values
 	}
 
 	NSString *raopName = [NSString stringWithFormat:@"%@@%@", [Discovery deviceIDCompact], [Discovery displayName]];
+	AirReceiverLogTXTRecord(raopTXT, raopName, @"_raop._tcp", 7000);
 	error = DNSServiceRegister(&_raopRef, 0, kDNSServiceInterfaceIndexAny,
 							   [raopName UTF8String], "_raop._tcp", NULL, NULL,
 							   htons(7000), (uint16_t)raopTXT.length,

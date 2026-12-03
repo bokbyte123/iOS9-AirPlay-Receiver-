@@ -1,11 +1,11 @@
 # AirReceiver9
 
-Ứng dụng thu AirPlay Mirroring dành cho iPad jailbreak, iOS 9.x, armv7/A5. M1 sửa response discovery `/info`, M2 thêm legacy pairing, M3 thêm FairPlay v3, M4 thêm đường video H.264 và audio ALAC/AAC-ELD tới renderer.
+Ứng dụng thu AirPlay Mirroring dành cho iPad jailbreak, iOS 9.x, armv7/A5. Các đường xử lý M1–M4 đã có trong source/build, nhưng thiết bị thật hiện mới xác nhận iPhone gửi `GET /info` rồi dừng; chưa có bằng chứng M2–M4 được gọi hoặc chạy thành công.
 
 ## Đã triển khai
 
 - Ứng dụng iPad hiển thị `Đang chờ kết nối` và tên `iPad Screen`.
-- Đăng ký `_airplay._tcp` và `_raop._tcp` bằng `DNSServiceRegister`, cùng TXT record tương thích với giá trị dùng trong UxPlay.
+- Đăng ký `_airplay._tcp` và `_raop._tcp` bằng `DNSServiceRegister`; TXT record dùng các key/value mặc định UxPlay, ghi hex và giải mã từng key trước khi register.
 - Mở TCP cổng 7000. Request line được giữ protocol version; RTSP request nhận status line `RTSP/1.0`, CSeq echo và `Server: AirTunes/220.68`.
 - `/info` trả binary plist bằng `NSPropertyListBinaryFormat_v1_0`. Request có qualifier `txtAirPlay`/`txtRAOP` nhận TXT record dạng binary plist theo handler UxPlay; request thông tin thường nhận `deviceID`, `features`, `model`, `sourceVersion`, `name`, `pk`, `pi`, capability audio/display.
 - Ed25519 keypair được sinh một lần, tự kiểm tra chữ ký, lưu tại `/var/mobile/Library/airreceiver_key.bin` với mode `0600`; cùng public key được quảng bá trong cả mDNS TXT record và `/info`.
@@ -22,7 +22,8 @@
 - Parser đọc header tăng dần tới 64 KiB, đọc đủ body nhị phân theo `Content-Length` (tối đa 1 MiB), giữ phần dư cho request tiếp theo trên keep-alive. Header/body bị từ chối có log độ dài và tối đa 64 byte đầu dạng hex.
 - HTTP/RTSP request lỗi được ghi nguyên nhân, trả status đúng protocol và không để `NSException` trong xử lý client làm thoát app.
 - `/var/mobile/airreceiver.log` lưu log. Chạm ba ngón hoặc nhấn giữ góc trên trái để mở 200 dòng gần nhất; overlay có `Xóa`, `Copy` và cuộn. Nút `Debug` cũ vẫn bật/tắt dòng log gần nhất.
-- Màn hình chờ và artifact CI mang build ID commit ngắn. Artifact tên `AirReceiver9-<commit>.deb`.
+- Màn hình chờ và artifact CI mang build ID commit ngắn. Màn hình chờ hiện `DIAG | build <id>`; artifact tên `AirReceiver9-<commit>.deb`.
+- Mốc chẩn đoán `DIAG`: mỗi TCP accept log peer IP/port kể cả chưa có request; mọi `recv`, `send`, số byte, errno và lý do server đóng được log. Sau khi gửi `/info`, server yêu cầu keep-alive và không tự đóng kết nối trong 60 giây; nếu peer đóng trước, log `recv=0` để phân biệt.
 - Thông số quảng bá chỉnh trong `src/AirPlayConfig.h`. Có khai báo profile features tương thích UxPlay cũ để tiện đổi thủ công.
 
 ## Chưa triển khai
@@ -32,6 +33,31 @@
 - NTP timing session gửi probe nhưng chưa tính offset từ response; video dùng PTS chuyển đổi từ client Q32.32 và `DisplayImmediately`. Timing/A/V sync chưa được xác minh.
 - Background mode chỉ khai báo `audio` và bật audio Playback session khi receiver chạy; chưa có watchdog, LaunchDaemon hoặc bảo đảm socket còn sống sau khi dừng media. Chưa xác minh hành vi nền trên iOS 9.
 - Chưa xác minh được actual handshake, profile features hoặc video/audio trên iPad/iPhone; CI có self-test client/server pairing nhưng không chứng minh iPhone chấp nhận kết nối.
+
+## Đối chiếu DNS-SD và `/info` với UxPlay
+
+Tham chiếu mã nguồn: `FDH2/UxPlay/lib/raop_handlers.h` (`raop_handler_info`), `lib/dnssdint.h` (các giá trị mặc định) và `lib/mdnsd/dnssd_mdnsd.c` (TXT thật được dựng). UxPlay `raop_handler_info` khi GET có `Content-Type: application/x-apple-binary-plist` và qualifier `txtAirPlay` chỉ trả dictionary có đúng một key `txtAirPlay`; value là chuỗi byte của toàn bộ TXT record AirPlay. Ứng dụng làm tương tự và log `MATCH (byte-for-byte)` hoặc key đầu tiên khác. Thứ tự TXT được sắp xếp và record được cache để payload `/info` trùng chính xác byte với record đem register.
+
+| Service/key | UxPlay mặc định | AirReceiver9 |
+|---|---|---|
+| `_airplay._tcp` service name / port | `iPad Screen` / 7000 | `iPad Screen` / 7000 |
+| `deviceid` | MAC, chữ thường, có dấu `:` | MAC giả ổn định, chữ thường, có dấu `:` |
+| `features` | `0x5A7FFEE6,0x0` (bit 27 legacy pairing bật) | `src/AirPlayConfig.h`: `0x5A7FFEE6,0x0` |
+| `pw` | `false` (pin_pw mặc định 0) | `false` |
+| `flags` | `0x4` trong TXT builder (`AIRPLAY_FLAGS` macro `0x84` không được builder dùng) | `0x4` |
+| `model` | `AppleTV3,2` | `AppleTV3,2` |
+| `pk` | Ed25519 public key dạng hex | Ed25519 public key persistent, cùng key `/info` |
+| `pi` | `2e388006-13ba-4041-9a67-25dd4a43d536` | Cùng UUID |
+| `srcvers` | `220.68` | `220.68` |
+| `vv` | `2` | `2` |
+| `_raop._tcp` service name / port | `<MAC-UPPERCASE>@iPad Screen` / 7000 | Cùng format / 7000 |
+| `txtvers`, `ch`, `cn`, `da` | `1`, `2`, `0,1,2,3`, `true` | Khớp |
+| `et`, `vv`, `ft` | `0,3,5`, `2`, `0x5A7FFEE6,0x0` | Khớp |
+| `am`, `md`, `rhd` | `AppleTV3,2`, `0,1,2`, `5.6.0.0` | Khớp |
+| `pw`, `sr`, `ss`, `sv` | `false`, `44100`, `16`, `false` | Khớp |
+| `tp`, `sf`, `vs`, `vn`, `pk` | `UDP`, `0x4`, `220.68`, `65537`, Ed25519 key hex | Khớp |
+
+Log DIAG trước khi register in service name/port, TXT raw hex và từng `key=value`. Bảng này phản ánh giá trị mặc định; `deviceid` và `pk` là giá trị riêng của lần cài đặt. Bằng chứng trên iPhone cho thấy qualifier `txtAirPlay` nhận đúng một-key plist 206-byte, nhưng chưa chứng minh client chấp nhận service/response: cần log DIAG mới để thấy byte TXT quảng bá, kết quả so sánh và liệu iPhone đóng socket hay tiếp tục kết nối.
 
 ## Build trên GitHub Actions
 
@@ -47,15 +73,14 @@ Tải artifact có tên chứa commit từ workflow run; bên trong có gói `co
 
 1. Cài `.deb` bằng Filza hoặc `dpkg -i AirReceiver9.deb` trên iPad jailbreak chạy iOS 9.x armv7.
 2. Mở AirReceiver9 và để ứng dụng ở foreground. iPad và iPhone phải cùng mạng Wi-Fi; internet không cần thiết.
-3. Mở Trung tâm điều khiển → **Phản chiếu màn hình**. Nếu chọn thiết bị, xem log để xác nhận `AirPlay request: GET /info RTSP/1.0`, `RTSP/1.0 response: 200 OK` và response hex; kiểm tra có `POST /pair-setup` tiếp theo.
+3. Mở Trung tâm điều khiển → **Phản chiếu màn hình**. Overlay log xác nhận `DNS-SD TXT`, `AirPlay TXT vs /info txtAirPlay: MATCH`, `Socket accept`, `GET /info`, `send: ...`, rồi kiểm tra có `POST /pair-setup` hay `recv=0`/ngắt trước đó.
 4. Trên iPad chạm ba ngón hoặc nhấn giữ góc trên trái để xem log; dùng `Copy` gửi log lỗi hoặc `Xóa` trước khi lặp thử. Log file ở `/var/mobile/airreceiver.log`.
 
 Nếu receiver không xuất hiện, xác nhận cả hai thiết bị cùng Wi-Fi và router không bật client/AP isolation. Khởi chạy lại ứng dụng để đăng ký dịch vụ lại.
 
 ## Chưa thực hiện
 
-- Xác thực FairPlay/legacy pairing với iPhone thật; FairPlay v2 chưa hỗ trợ.
-- Xác thực `/info` → pair-setup → pair-verify → fp-setup → SETUP/RECORD/TEARDOWN và hình H.264 trên iPhone/iPad thật; FairPlay v2 chưa hỗ trợ.
+- Xác thực `/info` → pair-setup → pair-verify → fp-setup → SETUP/RECORD/TEARDOWN và hình H.264 trên iPhone/iPad thật. Bằng chứng hiện tại chỉ có GET `/info`, chưa thấy pair-setup; do đó không xem M2–M4 là đã hoạt động trên thiết bị. FairPlay v2 chưa hỗ trợ.
 - AudioToolbox ALAC/AAC-ELD decode/output, AES-CBC packet handling, A/V sync, audio background playback, video and audio UDP paths trên iOS thật; watchdog và LaunchDaemon.
 - Chưa có thiết bị iOS 9/16.7 trong môi trường Codespaces để xác minh iPhone chấp nhận response `/info`, hoàn tất pairing/FairPlay và nhận hình thực tế.
 

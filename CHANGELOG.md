@@ -1,5 +1,12 @@
 # Changelog
 
+## DIAG — DNS-SD /info and socket lifecycle diagnostics
+
+- Đối chiếu `raop_handler_info` cùng DNS-SD TXT builders của UxPlay; thêm AirPlay TXT `pw=false`, RAOP TXT `rhd=5.6.0.0` và `sv=false`, sửa `deviceid` sang chữ thường.
+- Sắp xếp/caching TXT bytes; log raw hex và từng key/value cho service/port trước DNSServiceRegister; so byte-for-byte TXT AirPlay với `txtAirPlay` trong `/info`.
+- Log mọi TCP accept (peer IP/port), recv/send (byte count/errno), response byte totals và lý do server đóng. Giữ socket sau response `/info` tối thiểu 60 giây nếu peer không đóng.
+- Thiết bị thật trước DIAG chỉ gửi GET `/info` và chưa gửi `POST /pair-setup`; M2–M4 chưa được xác minh trên iPhone/iPad, không coi là hoạt động thực tế.
+
 ## 0.1.0 - Giai đoạn 1
 
 - Tạo ứng dụng Theos rootful cho iPad armv7, iOS 9.0+.

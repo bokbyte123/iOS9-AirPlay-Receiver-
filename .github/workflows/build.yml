@@ -131,9 +131,16 @@ jobs:
           PY
           test -x "$BINARY"
           strings "$BINARY" | grep -Fx "$BUILD_ID"
-          strings "$BINARY" | grep -F 'M4 | build'
+          strings "$BINARY" | grep -F 'DIAG | build'
           strings "$BINARY" | grep -F 'airreceiver.log'
           strings "$BINARY" | grep -F 'airreceiver_key.bin'
+          strings "$BINARY" | grep -F 'DNS-SD TXT vs /info txtAirPlay'
+          strings "$BINARY" | grep -F 'byte-for-byte'
+          strings "$BINARY" | grep -F 'rhd'
+          strings "$BINARY" | grep -F 'Socket accept:'
+          strings "$BINARY" | grep -F 'Socket fd=%d recv'
+          strings "$BINARY" | grep -F 'Socket fd=%d send'
+          strings "$BINARY" | grep -F '60-second /info diagnostic hold completed'
           strings "$BINARY" | grep -F 'AirTunes/220.68'
           strings "$BINARY" | grep -F 'application/x-apple-binary-plist'
           strings "$BINARY" | grep -F 'Pair-Verify-AES-Key'
