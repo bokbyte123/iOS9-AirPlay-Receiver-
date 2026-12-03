@@ -31,12 +31,19 @@ jobs:
       - name: Build package
         shell: bash
         run: |
+          BUILD_ID="$(git rev-parse --short=7 "$GITHUB_SHA")"
           set -o pipefail
-          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/airreceiver9-build.log"
+          make package FINALPACKAGE=1 AIRRECEIVER_BUILD_ID="$BUILD_ID" 2>&1 | tee "$RUNNER_TEMP/airreceiver9-build.log"
+          PACKAGE="$(find packages -maxdepth 1 -type f -name '*.deb' -print -quit)"
+          if [[ -z "$PACKAGE" ]]; then
+            echo "Build completed without producing a Debian package" >&2
+            exit 1
+          fi
+          mv "$PACKAGE" "packages/AirReceiver9-${BUILD_ID}.deb"
 
       - name: Upload Debian package
         uses: actions/upload-artifact@v4
         with:
-          name: AirReceiver9-deb
-          path: packages/*.deb
+          name: AirReceiver9-${{ github.sha }}
+          path: packages/AirReceiver9-*.deb
           if-no-files-found: error

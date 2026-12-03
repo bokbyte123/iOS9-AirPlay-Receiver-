@@ -1,11 +1,15 @@
 #import "ReceiverViewController.h"
+#import "AirReceiverBuild.h"
 #import "AirReceiverLog.h"
 #import "Discovery.h"
 
 @interface ReceiverViewController ()
 @property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UILabel *buildLabel;
 @property (nonatomic, strong) UIButton *debugButton;
 @property (nonatomic, strong) UILabel *debugLabel;
+@property (nonatomic, strong) UIView *logOverlay;
+@property (nonatomic, strong) UITextView *logTextView;
 @property (nonatomic, assign) BOOL debugEnabled;
 @end
 
@@ -24,6 +28,13 @@
 	self.statusLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 	[self.view addSubview:self.statusLabel];
 
+	self.buildLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+	self.buildLabel.text = [NSString stringWithFormat:@"build %@", AIRRECEIVER_BUILD_ID];
+	self.buildLabel.textColor = [UIColor colorWithWhite:0.65 alpha:1.0];
+	self.buildLabel.font = [UIFont systemFontOfSize:11.0];
+	self.buildLabel.textAlignment = NSTextAlignmentRight;
+	[self.view addSubview:self.buildLabel];
+
 	self.debugButton = [UIButton buttonWithType:UIButtonTypeSystem];
 	[self.debugButton setTitle:@"Debug: tắt" forState:UIControlStateNormal];
 	[self.debugButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
@@ -41,17 +52,134 @@
 											 selector:@selector(logDidWrite:)
 												 name:AirReceiverLogDidWriteNotification
 											   object:nil];
+
+	UITapGestureRecognizer *threeFingerTap =
+		[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(showLogOverlay)];
+	threeFingerTap.numberOfTouchesRequired = 3;
+	threeFingerTap.cancelsTouchesInView = NO;
+	[self.view addGestureRecognizer:threeFingerTap];
+
+	UILongPressGestureRecognizer *cornerPress =
+		[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleCornerPress:)];
+	cornerPress.minimumPressDuration = 1.0;
+	cornerPress.cancelsTouchesInView = NO;
+	[self.view addGestureRecognizer:cornerPress];
 }
 
 - (void)viewDidLayoutSubviews {
 	[super viewDidLayoutSubviews];
 	CGRect bounds = self.view.bounds;
 	self.statusLabel.frame = bounds;
+	self.buildLabel.frame = CGRectMake(MAX(12.0, CGRectGetWidth(bounds) - 145.0), 8.0, 133.0, 20.0);
 	self.debugButton.frame = CGRectMake(MAX(0.0, CGRectGetWidth(bounds) - 130.0),
 										MAX(20.0, CGRectGetHeight(bounds) - 55.0),
 										120.0, 40.0);
 	self.debugLabel.frame = CGRectMake(12.0, MAX(20.0, CGRectGetHeight(bounds) - 82.0),
 									   MAX(0.0, CGRectGetWidth(bounds) - 150.0), 72.0);
+	self.logOverlay.frame = bounds;
+}
+
+- (void)handleCornerPress:(UILongPressGestureRecognizer *)recognizer {
+	if (recognizer.state != UIGestureRecognizerStateBegan) {
+		return;
+	}
+	CGPoint point = [recognizer locationInView:self.view];
+	if (point.x <= 80.0 && point.y <= 80.0) {
+		[self showLogOverlay];
+	}
+}
+
+- (void)showLogOverlay {
+	if (self.logOverlay) {
+		return;
+	}
+
+	UIView *overlay = [[UIView alloc] initWithFrame:self.view.bounds];
+	overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+	overlay.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.94];
+
+	UILabel *title = [[UILabel alloc] initWithFrame:CGRectZero];
+	title.text = @"AirReceiver9 — log gần nhất";
+	title.textColor = [UIColor whiteColor];
+	title.font = [UIFont boldSystemFontOfSize:15.0];
+	[overlay addSubview:title];
+
+	UIButton *clearButton = [self logButtonWithTitle:@"Xóa" action:@selector(clearLog)];
+	UIButton *copyButton = [self logButtonWithTitle:@"Copy" action:@selector(copyLog)];
+	UIButton *closeButton = [self logButtonWithTitle:@"Đóng" action:@selector(closeLogOverlay)];
+	[overlay addSubview:clearButton];
+	[overlay addSubview:copyButton];
+	[overlay addSubview:closeButton];
+
+	UITextView *textView = [[UITextView alloc] initWithFrame:CGRectZero];
+	textView.editable = NO;
+	textView.selectable = YES;
+	textView.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+	textView.textColor = [UIColor colorWithWhite:0.9 alpha:1.0];
+	textView.font = [UIFont fontWithName:@"Menlo" size:9.0] ?: [UIFont systemFontOfSize:10.0];
+	textView.autocorrectionType = UITextAutocorrectionTypeNo;
+	textView.autocapitalizationType = UITextAutocapitalizationTypeNone;
+	[overlay addSubview:textView];
+
+	[self.view addSubview:overlay];
+	self.logOverlay = overlay;
+	self.logTextView = textView;
+	[self layoutLogOverlay];
+	[self refreshLogOverlay];
+}
+
+- (UIButton *)logButtonWithTitle:(NSString *)title action:(SEL)action {
+	UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+	[button setTitle:title forState:UIControlStateNormal];
+	[button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+	button.titleLabel.font = [UIFont systemFontOfSize:13.0];
+	[button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+	return button;
+}
+
+- (void)layoutLogOverlay {
+	if (!self.logOverlay) {
+		return;
+	}
+	CGRect bounds = self.logOverlay.bounds;
+	CGFloat width = CGRectGetWidth(bounds);
+	CGFloat height = CGRectGetHeight(bounds);
+	NSArray<UIView *> *controls = self.logOverlay.subviews;
+	controls[0].frame = CGRectMake(10.0, 4.0, MAX(100.0, width - 190.0), 36.0);
+	controls[1].frame = CGRectMake(MAX(0.0, width - 180.0), 4.0, 52.0, 36.0);
+	controls[2].frame = CGRectMake(MAX(0.0, width - 124.0), 4.0, 58.0, 36.0);
+	controls[3].frame = CGRectMake(MAX(0.0, width - 64.0), 4.0, 60.0, 36.0);
+	self.logTextView.frame = CGRectMake(8.0, 42.0, MAX(0.0, width - 16.0), MAX(0.0, height - 50.0));
+}
+
+- (void)refreshLogOverlay {
+	NSArray<NSString *> *lines = AirReceiverLogRecentLines(200);
+	self.logTextView.text = [lines componentsJoinedByString:@"\n"];
+	if (self.logTextView.text.length > 0) {
+		[self.logTextView scrollRangeToVisible:NSMakeRange(self.logTextView.text.length - 1, 1)];
+	}
+}
+
+- (void)clearLog {
+	NSError *error = nil;
+	if (!AirReceiverLogClear(&error)) {
+		AirReceiverLog(@"Could not clear log file: %@", error);
+		return;
+	}
+	AirReceiverLog(@"Log cleared by user");
+	[self refreshLogOverlay];
+}
+
+- (void)copyLog {
+	UIPasteboard.generalPasteboard.string = self.logTextView.text ?: @"";
+	AirReceiverLog(@"Log copied to pasteboard");
+	[self refreshLogOverlay];
+}
+
+- (void)closeLogOverlay {
+	[self.logOverlay removeFromSuperview];
+	self.logOverlay = nil;
+	self.logTextView = nil;
 }
 
 - (void)toggleDebug {
@@ -63,12 +191,21 @@
 }
 
 - (void)logDidWrite:(NSNotification *)notification {
-	if (!self.debugEnabled) {
+	if (!self.debugEnabled && !self.logOverlay) {
 		return;
 	}
 	NSString *message = notification.userInfo[@"message"];
 	dispatch_async(dispatch_get_main_queue(), ^{
-		self.debugLabel.text = message;
+		if (self.debugEnabled) {
+			self.debugLabel.text = message;
+		}
+		if (self.logOverlay) {
+			NSArray<NSString *> *lines = AirReceiverLogRecentLines(200);
+			self.logTextView.text = [lines componentsJoinedByString:@"\n"];
+			if (self.logTextView.text.length > 0) {
+				[self.logTextView scrollRangeToVisible:NSMakeRange(self.logTextView.text.length - 1, 1)];
+			}
+		}
 	});
 }
 

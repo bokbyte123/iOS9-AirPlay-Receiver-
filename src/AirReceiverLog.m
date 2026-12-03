@@ -14,6 +14,40 @@ static NSObject *AirReceiverLogLock(void) {
 	return lock;
 }
 
+NSArray<NSString *> *AirReceiverLogRecentLines(NSUInteger limit) {
+	NSString *path = @"/var/mobile/airreceiver.log";
+	NSData *data = [NSData dataWithContentsOfFile:path];
+	if (!data) {
+		return @[];
+	}
+
+	NSString *contents = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+	if (!contents) {
+		return @[@"[Log file is not valid UTF-8]"];
+	}
+	NSArray<NSString *> *lines = [contents componentsSeparatedByCharactersInSet:
+								  [NSCharacterSet newlineCharacterSet]];
+	NSMutableArray<NSString *> *nonemptyLines = [NSMutableArray arrayWithCapacity:lines.count];
+	for (NSString *line in lines) {
+		if (line.length > 0) {
+			[nonemptyLines addObject:line];
+		}
+	}
+	NSUInteger start = nonemptyLines.count > limit ? nonemptyLines.count - limit : 0;
+	return [nonemptyLines subarrayWithRange:NSMakeRange(start, nonemptyLines.count - start)];
+}
+
+BOOL AirReceiverLogClear(NSError **error) {
+	@synchronized (AirReceiverLogLock()) {
+		NSString *path = @"/var/mobile/airreceiver.log";
+		NSFileManager *fileManager = [NSFileManager defaultManager];
+		if (![fileManager fileExistsAtPath:path]) {
+			return YES;
+		}
+		return [fileManager removeItemAtPath:path error:error];
+	}
+}
+
 void AirReceiverLog(NSString *format, ...) {
 	va_list arguments;
 	va_start(arguments, format);
