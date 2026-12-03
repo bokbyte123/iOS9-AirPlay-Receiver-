@@ -29,7 +29,7 @@
 	[self.view addSubview:self.statusLabel];
 
 	self.buildLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-	self.buildLabel.text = [NSString stringWithFormat:@"build %s", AIRRECEIVER_BUILD_ID];
+	self.buildLabel.text = [NSString stringWithFormat:@"M1 | build %s", AIRRECEIVER_BUILD_ID];
 	self.buildLabel.textColor = [UIColor colorWithWhite:0.65 alpha:1.0];
 	self.buildLabel.font = [UIFont systemFontOfSize:11.0];
 	self.buildLabel.textAlignment = NSTextAlignmentRight;

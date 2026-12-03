@@ -1,12 +1,15 @@
 # AirReceiver9
 
-Ứng dụng thu AirPlay Mirroring dành cho iPad jailbreak, iOS 9.x, armv7/A5. Giai đoạn 1 phát tín hiệu đã build xanh. Bản hiện tại có thêm chẩn đoán cho lỗi kết nối, nhưng **chưa nhận được phiên AirPlay để chiếu hình hoặc phát âm thanh**.
+Ứng dụng thu AirPlay Mirroring dành cho iPad jailbreak, iOS 9.x, armv7/A5. Mốc M1 sửa response discovery `/info`; pairing, nhận media và phát vẫn đang phát triển.
 
 ## Đã triển khai
 
 - Ứng dụng iPad hiển thị `Đang chờ kết nối` và tên `iPad Screen`.
 - Đăng ký `_airplay._tcp` và `_raop._tcp` bằng `DNSServiceRegister`, cùng TXT record tương thích với giá trị dùng trong UxPlay.
-- Mở HTTP/TCP cổng 7000; `GET /info` và `GET /server-info` trả thông tin plist.
+- Mở TCP cổng 7000. Request line được giữ protocol version; RTSP request nhận status line `RTSP/1.0`, CSeq echo và `Server: AirTunes/220.68`.
+- `/info` trả binary plist bằng `NSPropertyListBinaryFormat_v1_0`. Request có qualifier `txtAirPlay`/`txtRAOP` nhận TXT record dạng binary plist theo handler UxPlay; request thông tin thường nhận `deviceID`, `features`, `model`, `sourceVersion`, `name`, `pk`, `pi`, capability audio/display.
+- Ed25519 keypair được sinh một lần, tự kiểm tra chữ ký, lưu tại `/var/mobile/Library/airreceiver_key.bin` với mode `0600`; cùng public key được quảng bá trong cả mDNS TXT record và `/info`.
+- Log ghi toàn bộ bytes response `/info` dạng hex. Góc màn hình hiển thị mốc hiện hành và build ID.
 - `OPTIONS` trả danh sách method RTSP; request được log cùng `CSeq`, `Content-Type`, `Content-Length`, `Transport`, `Session`, `User-Agent` và stream/session ID (không ghi `Authorization`).
 - Parser đọc header tăng dần tới 64 KiB, đọc đủ body nhị phân theo `Content-Length` (tối đa 1 MiB), giữ phần dư cho request tiếp theo trên keep-alive. Header/body bị từ chối có log độ dài và tối đa 64 byte đầu dạng hex.
 - HTTP/RTSP request lỗi được ghi nguyên nhân, trả status đúng protocol và không để `NSException` trong xử lý client làm thoát app.
@@ -14,9 +17,9 @@
 - Màn hình chờ và artifact CI mang build ID commit ngắn. Artifact tên `AirReceiver9-<commit>.deb`.
 - Thông số quảng bá chỉnh trong `src/AirPlayConfig.h`. Có khai báo profile features tương thích UxPlay cũ để tiện đổi thủ công.
 
-## Chưa triển khai — không thể bắt đầu chiếu
+## Chưa triển khai
 
-- `POST /pair-setup` và `/pair-verify` cần Ed25519/X25519, xác thực chữ ký và quản lý transient session; chưa triển khai.
+- `POST /pair-setup` và `/pair-verify` chưa triển khai. M1 chỉ cung cấp persistent Ed25519 identity; không khẳng định iPhone đã chấp nhận `/info` cho tới khi xuất hiện request `POST /pair-setup` trên thiết bị thật.
 - `POST /fp-setup` cần FairPlay v2/v3; hiện trả `501 Not Implemented`. Không tạo khóa/mã hóa giả và chưa có fallback features tự động: thay profile quảng bá không thể sửa handshake chưa có.
 - `SETUP`, `RECORD`, data socket và giải mã/display H.264 chưa có. Vì vậy không có log kích thước NAL, SPS/PPS hay decode error từ luồng thực.
 - Audio ALAC/AAC-ELD, đồng bộ audio/video, UIBackgroundModes, watchdog và LaunchDaemon chưa có. Chạy ứng dụng foreground; iOS có thể suspend khi chuyển nền.
@@ -36,7 +39,7 @@ Tải artifact có tên chứa commit từ workflow run; bên trong có gói `co
 
 1. Cài `.deb` bằng Filza hoặc `dpkg -i AirReceiver9.deb` trên iPad jailbreak chạy iOS 9.x armv7.
 2. Mở AirReceiver9 và để ứng dụng ở foreground. iPad và iPhone phải cùng mạng Wi-Fi; internet không cần thiết.
-3. Mở Trung tâm điều khiển → **Phản chiếu màn hình**. iPhone hiện có thể thấy `iPad Screen` nhưng kết nối sẽ thất bại vì pairing/FairPlay chưa được cài đặt.
+3. Mở Trung tâm điều khiển → **Phản chiếu màn hình**. Nếu chọn thiết bị, xem log để xác nhận `AirPlay request: GET /info RTSP/1.0`, `RTSP/1.0 response: 200 OK` và response hex; kiểm tra có `POST /pair-setup` tiếp theo.
 4. Trên iPad chạm ba ngón hoặc nhấn giữ góc trên trái để xem log; dùng `Copy` gửi log lỗi hoặc `Xóa` trước khi lặp thử. Log file ở `/var/mobile/airreceiver.log`.
 
 Nếu receiver không xuất hiện, xác nhận cả hai thiết bị cùng Wi-Fi và router không bật client/AP isolation. Khởi chạy lại ứng dụng để đăng ký dịch vụ lại.
@@ -46,4 +49,4 @@ Nếu receiver không xuất hiện, xác nhận cả hai thiết bị cùng Wi-
 - Pair-setup, pair-verify, FairPlay (`/fp-setup`) và xác thực để iPhone bắt đầu gửi hình.
 - SETUP/RECORD/TEARDOWN, data port, giải mã luồng H.264, hiển thị video và xử lý audio.
 - Chạy nền, watchdog và LaunchDaemon.
-- Chưa có thiết bị iOS 9/16.7 trong môi trường Codespaces để xác minh danh sách AirPlay thực tế; build CI chỉ xác nhận biên dịch/đóng gói.
+- Chưa có thiết bị iOS 9/16.7 trong môi trường Codespaces để xác minh iPhone chấp nhận response `/info`; build CI không chứng minh thiết bị gửi `POST /pair-setup`.

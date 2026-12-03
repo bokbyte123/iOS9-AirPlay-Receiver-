@@ -1,21 +1,18 @@
 #import "Discovery.h"
 #import "AirReceiverLog.h"
+#import "AirReceiverIdentity.h"
 #import "AirPlayConfig.h"
 #import <dns_sd.h>
 #import <arpa/inet.h>
+#import <stdint.h>
+#import <string.h>
 
 static NSString * const AirPlayServiceName = @"iPad Screen";
 static NSString * const AirPlayModel = @AIRPLAY_CONFIG_MODEL;
 static NSString * const AirPlaySourceVersion = @AIRPLAY_CONFIG_SOURCE_VERSION;
 static NSString * const AirPlayFeatures = @AIRPLAY_CONFIG_FEATURES_PRIMARY;
 static NSString * const AirPlayFlags = @AIRPLAY_CONFIG_FLAGS;
-static NSString * const AirPlayPublicKey = @"b07727d6f6cd6e08b58ede525ec3cdeaa252ad9f683feb212ef8a205246554e7";
 static NSString * const AirPlayDeviceUUID = @"2e388006-13ba-4041-9a67-25dd4a43d536";
-static NSString * const AirPlayRAOPKeys[] = {@"txtvers", @"ch", @"cn", @"da", @"et", @"md", @"pw", @"sr",
-	@"ss", @"tp", @"vn", @"vs", @"am", @"sf", @"ft", @"pk", @"vv"};
-static NSString * const AirPlayRAOPValues[] = {@"1", @"2", @"0,1,2,3", @"true", @"0,3,5", @"0,1,2", @"false",
-	@"44100", @"16", @"UDP", @"65537", AirPlaySourceVersion, AirPlayModel, AirPlayFlags,
-	AirPlayFeatures, AirPlayPublicKey, @"2"};
 
 @interface Discovery ()
 @property (nonatomic, assign) DNSServiceRef airplayRef;
@@ -40,6 +37,30 @@ static void AirReceiverDNSServiceCallback(DNSServiceRef serviceRef,
 				   [NSString stringWithUTF8String:regtype ?: ""],
 				   [NSString stringWithUTF8String:domain ?: ""],
 				   errorCode);
+}
+
+static NSData *AirPlayTXTRecordData(NSDictionary<NSString *, NSString *> *values) {
+	TXTRecordRef record;
+	TXTRecordCreate(&record, 0, NULL);
+	for (NSString *key in values) {
+		const char *keyBytes = key.UTF8String;
+		const char *valueBytes = values[key].UTF8String;
+		if (!keyBytes || !valueBytes || strlen(valueBytes) > UINT8_MAX) {
+			AirReceiverLog(@"Invalid DNS-SD TXT value for key %@", key);
+			TXTRecordDeallocate(&record);
+			return nil;
+		}
+		DNSServiceErrorType error = TXTRecordSetValue(&record, keyBytes, (uint8_t)strlen(valueBytes), valueBytes);
+		if (error != kDNSServiceErr_NoError) {
+			AirReceiverLog(@"TXTRecordSetValue(%@) failed: %d", key, error);
+			TXTRecordDeallocate(&record);
+			return nil;
+		}
+	}
+	NSData *data = [NSData dataWithBytes:TXTRecordGetBytesPtr(&record)
+								  length:TXTRecordGetLength(&record)];
+	TXTRecordDeallocate(&record);
+	return data;
 }
 
 @implementation Discovery
@@ -82,7 +103,58 @@ static void AirReceiverDNSServiceCallback(DNSServiceRef serviceRef,
 }
 
 + (NSString *)publicKey {
-	return AirPlayPublicKey;
+	NSData *key = [self publicKeyData];
+	if (!key) {
+		return nil;
+	}
+	const uint8_t *bytes = key.bytes;
+	NSMutableString *hex = [NSMutableString stringWithCapacity:key.length * 2];
+	for (NSUInteger index = 0; index < key.length; index++) {
+		[hex appendFormat:@"%02x", bytes[index]];
+	}
+	return hex;
+}
+
++ (NSData *)publicKeyData {
+	NSError *error = nil;
+	NSData *key = [AirReceiverIdentity publicKeyData:&error];
+	if (!key) {
+		AirReceiverLog(@"Could not load receiver Ed25519 key: %@", error);
+	}
+	return key;
+}
+
++ (NSData *)airplayTXTRecordData {
+	NSString *publicKey = [self publicKey];
+	if (!publicKey) {
+		return nil;
+	}
+	NSDictionary *values = @{
+		@"deviceid": [self deviceID],
+		@"features": AirPlayFeatures,
+		@"model": AirPlayModel,
+		@"srcvers": AirPlaySourceVersion,
+		@"flags": AirPlayFlags,
+		@"pk": publicKey,
+		@"pi": AirPlayDeviceUUID,
+		@"vv": @"2"
+	};
+	return AirPlayTXTRecordData(values);
+}
+
++ (NSData *)raopTXTRecordData {
+	NSString *publicKey = [self publicKey];
+	if (!publicKey) {
+		return nil;
+	}
+	NSDictionary *values = @{
+		@"txtvers": @"1", @"ch": @"2", @"cn": @"0,1,2,3", @"da": @"true",
+		@"et": @"0,3,5", @"md": @"0,1,2", @"pw": @"false", @"sr": @"44100",
+		@"ss": @"16", @"tp": @"UDP", @"vn": @"65537", @"vs": AirPlaySourceVersion,
+		@"am": AirPlayModel, @"sf": AirPlayFlags, @"ft": AirPlayFeatures,
+		@"pk": publicKey, @"vv": @"2"
+	};
+	return AirPlayTXTRecordData(values);
 }
 
 - (void)start {
@@ -93,17 +165,6 @@ static void AirReceiverDNSServiceCallback(DNSServiceRef serviceRef,
 	dispatch_async(self.queue, ^{
 		[self registerServices];
 	});
-}
-
-- (BOOL)setTXTValue:(NSString *)value forKey:(NSString *)key inRecord:(TXTRecordRef *)record {
-	const char *keyBytes = [key UTF8String];
-	const char *valueBytes = [value UTF8String];
-	DNSServiceErrorType error = TXTRecordSetValue(record, keyBytes, (uint8_t)strlen(valueBytes), valueBytes);
-	if (error != kDNSServiceErr_NoError) {
-		AirReceiverLog(@"TXTRecordSetValue(%@) failed: %d", key, error);
-		return NO;
-	}
-	return YES;
 }
 
 - (dispatch_source_t)sourceForService:(DNSServiceRef)serviceRef {
@@ -129,32 +190,18 @@ static void AirReceiverDNSServiceCallback(DNSServiceRef serviceRef,
 }
 
 - (void)registerServices {
-	TXTRecordRef airplayTXT;
-	TXTRecordCreate(&airplayTXT, 0, NULL);
-	NSDictionary *airplayValues = @{
-		@"deviceid": [Discovery deviceID],
-		@"features": AirPlayFeatures,
-		@"model": AirPlayModel,
-		@"srcvers": AirPlaySourceVersion,
-		@"flags": AirPlayFlags,
-		@"pk": AirPlayPublicKey,
-		@"pi": AirPlayDeviceUUID,
-		@"vv": @"2"
-	};
-	for (NSString *key in airplayValues) {
-		if (![self setTXTValue:airplayValues[key] forKey:key inRecord:&airplayTXT]) {
-			TXTRecordDeallocate(&airplayTXT);
-			return;
-		}
+	NSData *airplayTXT = [Discovery airplayTXTRecordData];
+	if (!airplayTXT) {
+		AirReceiverLog(@"AirPlay DNS-SD TXT record unavailable; not advertising without identity");
+		return;
 	}
 
 	DNSServiceErrorType error = DNSServiceRegister(&_airplayRef, 0, kDNSServiceInterfaceIndexAny,
 												  [[Discovery displayName] UTF8String], "_airplay._tcp",
 												  NULL, NULL, htons(7000),
-												  TXTRecordGetLength(&airplayTXT),
-												  TXTRecordGetBytesPtr(&airplayTXT),
+												  (uint16_t)airplayTXT.length,
+												  airplayTXT.bytes,
 												  AirReceiverDNSServiceCallback, NULL);
-	TXTRecordDeallocate(&airplayTXT);
 	if (error != kDNSServiceErr_NoError) {
 		_airplayRef = NULL;
 		AirReceiverLog(@"AirPlay DNS-SD registration failed: %d", error);
@@ -162,23 +209,18 @@ static void AirReceiverDNSServiceCallback(DNSServiceRef serviceRef,
 	}
 	self.airplaySource = [self sourceForService:self.airplayRef];
 
-	TXTRecordRef raopTXT;
-	TXTRecordCreate(&raopTXT, 0, NULL);
-	for (NSUInteger index = 0; index < sizeof(AirPlayRAOPKeys) / sizeof(AirPlayRAOPKeys[0]); index++) {
-		if (![self setTXTValue:AirPlayRAOPValues[index] forKey:AirPlayRAOPKeys[index] inRecord:&raopTXT]) {
-			TXTRecordDeallocate(&raopTXT);
-			[self stopServices];
-			return;
-		}
+	NSData *raopTXT = [Discovery raopTXTRecordData];
+	if (!raopTXT) {
+		[self stopServices];
+		return;
 	}
 
 	NSString *raopName = [NSString stringWithFormat:@"%@@%@", [Discovery deviceIDCompact], [Discovery displayName]];
 	error = DNSServiceRegister(&_raopRef, 0, kDNSServiceInterfaceIndexAny,
 							   [raopName UTF8String], "_raop._tcp", NULL, NULL,
-							   htons(7000), TXTRecordGetLength(&raopTXT),
-							   TXTRecordGetBytesPtr(&raopTXT),
+							   htons(7000), (uint16_t)raopTXT.length,
+							   raopTXT.bytes,
 							   AirReceiverDNSServiceCallback, NULL);
-	TXTRecordDeallocate(&raopTXT);
 	if (error != kDNSServiceErr_NoError) {
 		_raopRef = NULL;
 		AirReceiverLog(@"RAOP DNS-SD registration failed: %d", error);

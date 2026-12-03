@@ -6,6 +6,9 @@
 + (NSString *)deviceID;
 + (NSString *)deviceIDCompact;
 + (NSString *)publicKey;
++ (NSData *)publicKeyData;
++ (NSData *)airplayTXTRecordData;
++ (NSData *)raopTXTRecordData;
 
 - (void)start;
 - (void)stop;

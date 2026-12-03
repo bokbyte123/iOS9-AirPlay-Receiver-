@@ -275,19 +275,41 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 		buffer[headerEnd - 2] = '\0';
 		char method[16];
 		char path[1024];
-		if (sscanf(buffer, "%15s %1023s", method, path) != 2) {
+		char requestVersion[16] = "HTTP/1.1";
+		int requestLineFields = sscanf(buffer, "%15s %1023s %15s", method, path, requestVersion);
+		if (requestLineFields < 2) {
 			[self logRejectedBuffer:buffer length:received reason:@"malformed request line"];
 			[self sendStatus:400 reason:@"Bad Request" body:nil toSocket:clientSocket];
 			break;
 		}
+		if (requestLineFields < 3) {
+			strlcpy(requestVersion, "HTTP/1.1", sizeof(requestVersion));
+		}
+		NSString *responseProtocol = [NSString stringWithUTF8String:requestVersion];
+		if (![responseProtocol isEqualToString:@"RTSP/1.0"] &&
+			![responseProtocol isEqualToString:@"HTTP/1.1"]) {
+			[self logRejectedBuffer:buffer length:received reason:@"unsupported request protocol"];
+			[self sendStatus:400 reason:@"Bad Request" body:nil toSocket:clientSocket];
+			break;
+		}
+		NSString *cseq = [self headerValue:@"CSeq" inHeaders:buffer];
+		if (cseq.length > 0) {
+			NSCharacterSet *nonDigits = [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
+			if ([cseq rangeOfCharacterFromSet:nonDigits].location != NSNotFound) {
+				AirReceiverLog(@"Ignoring malformed CSeq response header");
+				cseq = nil;
+			}
+		}
 
 		@try {
-			AirReceiverLog(@"HTTP request: %s %s", method, path);
+			AirReceiverLog(@"AirPlay request: %s %s %s", method, path, requestVersion);
 			[self logHeaders:buffer];
 			NSUInteger contentLength = [self contentLengthFromHeaders:buffer];
 			if (contentLength == NSUIntegerMax) {
 				[self logRejectedBuffer:buffer length:received reason:@"invalid or oversized Content-Length"];
-				[self sendStatus:413 reason:@"Payload Too Large" body:nil toSocket:clientSocket];
+				[self sendStatus:413 reason:@"Payload Too Large" protocol:responseProtocol cseq:cseq
+					 extraHeader:nil contentType:nil body:nil keepAlive:NO logHex:NO
+					 toSocket:clientSocket];
 				break;
 			}
 
@@ -299,7 +321,9 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 					AirReceiverLog(@"Incomplete binary request body: received %lu of %lu bytes",
 								   (unsigned long)(received - (size_t)headerEnd),
 								   (unsigned long)contentLength);
-					[self sendStatus:400 reason:@"Bad Request" body:nil toSocket:clientSocket];
+					[self sendStatus:400 reason:@"Bad Request" protocol:responseProtocol cseq:cseq
+						 extraHeader:nil contentType:nil body:nil keepAlive:NO logHex:NO
+						 toSocket:clientSocket];
 					continueConnection = NO;
 					break;
 				}
@@ -310,42 +334,31 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 			}
 
 			AirReceiverLog(@"HTTP request body length: %lu", (unsigned long)contentLength);
-			NSString *cseq = [self headerValue:@"CSeq" inHeaders:buffer];
-			if (cseq.length > 0) {
-				NSCharacterSet *nonDigits = [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
-				if ([cseq rangeOfCharacterFromSet:nonDigits].location != NSNotFound) {
-					AirReceiverLog(@"Ignoring malformed CSeq response header");
-					cseq = nil;
-				}
-			}
 			NSString *connectionHeader = [self headerValue:@"Connection" inHeaders:buffer];
 			BOOL keepAlive = ![connectionHeader.lowercaseString containsString:@"close"];
 			if (AirPlayStringsEqual(method, "OPTIONS")) {
-				[self sendStatus:200 reason:@"OK" protocol:@"RTSP/1.0" cseq:cseq
+				[self sendStatus:200 reason:@"OK" protocol:responseProtocol cseq:cseq
 					 extraHeader:@"Public: OPTIONS, GET_PARAMETER, SET_PARAMETER, SETUP, RECORD, TEARDOWN, FLUSH\r\n"
-						  body:nil keepAlive:keepAlive toSocket:clientSocket];
+					contentType:nil body:nil keepAlive:keepAlive logHex:NO toSocket:clientSocket];
 			} else if (AirPlayStringsEqual(method, "GET") &&
 					   (AirPlayStringsEqual(path, "/info") || AirPlayStringsEqual(path, "/server-info"))) {
-				[self sendServerInfoToSocket:clientSocket keepAlive:keepAlive];
+				NSData *requestBody = [NSData dataWithBytes:buffer + headerEnd length:contentLength];
+				[self sendServerInfoToSocket:clientSocket requestBody:requestBody
+							 contentType:[self headerValue:@"Content-Type" inHeaders:buffer]
+							responseProtocol:responseProtocol cseq:cseq keepAlive:keepAlive];
 			} else if (AirPlayStringsEqual(path, "/pair-setup") || AirPlayStringsEqual(path, "/pair-verify") ||
 					   AirPlayStringsEqual(path, "/fp-setup") || AirPlayStringsEqual(method, "SETUP") ||
 					   AirPlayStringsEqual(method, "RECORD") || AirPlayStringsEqual(method, "TEARDOWN")) {
 				NSString *reason = @"Pairing, FairPlay, and media transport are not implemented";
 				NSString *requestMethod = [NSString stringWithUTF8String:method];
 				AirReceiverLog(@"Handshake failure: %@ %s: %@", requestMethod, path, reason);
-				BOOL isRTSP = AirPlayStringsEqual(method, "SETUP") ||
-					AirPlayStringsEqual(method, "RECORD") || AirPlayStringsEqual(method, "TEARDOWN");
-				[self sendStatus:501 reason:@"Not Implemented"
-					 protocol:(isRTSP ? @"RTSP/1.0" : @"HTTP/1.1")
-						 cseq:(isRTSP ? cseq : nil) extraHeader:nil body:nil
-					 keepAlive:keepAlive toSocket:clientSocket];
+				[self sendStatus:501 reason:@"Not Implemented" protocol:responseProtocol cseq:cseq
+					 extraHeader:nil contentType:nil body:nil keepAlive:keepAlive logHex:NO
+					 toSocket:clientSocket];
 			} else {
-				BOOL isRTSP = AirPlayStringsEqual(method, "FLUSH") ||
-					AirPlayStringsEqual(method, "GET_PARAMETER") || AirPlayStringsEqual(method, "SET_PARAMETER");
-				[self sendStatus:404 reason:@"Not Found"
-					 protocol:(isRTSP ? @"RTSP/1.0" : @"HTTP/1.1")
-						 cseq:(isRTSP ? cseq : nil) extraHeader:nil body:nil
-					 keepAlive:keepAlive toSocket:clientSocket];
+				[self sendStatus:404 reason:@"Not Found" protocol:responseProtocol cseq:cseq
+					 extraHeader:nil contentType:nil body:nil keepAlive:keepAlive logHex:NO
+					 toSocket:clientSocket];
 			}
 
 			size_t consumed = requestLength;
@@ -356,7 +369,9 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 			continueConnection = keepAlive;
 		} @catch (NSException *exception) {
 			AirReceiverLog(@"HTTP/RTSP request exception: %@: %@", exception.name, exception.reason);
-			[self sendStatus:500 reason:@"Internal Server Error" body:nil toSocket:clientSocket];
+			[self sendStatus:500 reason:@"Internal Server Error" protocol:responseProtocol cseq:cseq
+				 extraHeader:nil contentType:nil body:nil keepAlive:NO logHex:NO
+				 toSocket:clientSocket];
 			break;
 		}
 	}
@@ -365,37 +380,134 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 	close(clientSocket);
 }
 
-- (void)sendServerInfoToSocket:(int)socketDescriptor keepAlive:(BOOL)keepAlive {
-	NSDictionary *info = @{
-		@"features": @0x27F,
-		@"macAddress": [Discovery deviceID],
-		@"model": [NSString stringWithUTF8String:AIRPLAY_CONFIG_MODEL],
-		@"osBuildVersion": @"12B435",
-		@"protovers": @"1.0",
-		@"srcvers": @"220.68",
-		@"vv": @2,
-		@"deviceid": [Discovery deviceID]
-	};
+- (void)sendServerInfoToSocket:(int)socketDescriptor
+				   requestBody:(NSData *)requestBody
+				   contentType:(NSString *)contentType
+			  responseProtocol:(NSString *)protocol
+						  cseq:(NSString *)cseq
+					keepAlive:(BOOL)keepAlive {
+	NSDictionary *responseInfo = nil;
+	BOOL qualifierRequest = [contentType.lowercaseString containsString:@"application/x-apple-binary-plist"];
+	if (qualifierRequest) {
+		responseInfo = @{};
+	}
+	if (qualifierRequest && requestBody.length > 0) {
+		NSError *parseError = nil;
+		id request = [NSPropertyListSerialization propertyListWithData:requestBody
+															  options:NSPropertyListImmutable
+															   format:NULL
+																error:&parseError];
+		if (![request isKindOfClass:[NSDictionary class]]) {
+			AirReceiverLog(@"Could not parse /info binary plist request: %@", parseError);
+		} else {
+			id qualifiers = request[@"qualifier"];
+			NSString *qualifier = [qualifiers isKindOfClass:[NSArray class]] && [qualifiers count] > 0
+				? ([qualifiers[0] isKindOfClass:[NSString class]] ? qualifiers[0] : nil) : nil;
+			AirReceiverLog(@"/info binary-plist qualifier=%@ (%lu request bytes)",
+						   qualifier ?: @"(none)", (unsigned long)requestBody.length);
+			NSData *txtData = nil;
+			NSString *responseKey = nil;
+			if ([qualifier isEqualToString:@"txtAirPlay"]) {
+				responseKey = @"txtAirPlay";
+				txtData = [Discovery airplayTXTRecordData];
+			} else if ([qualifier isEqualToString:@"txtRAOP"]) {
+				responseKey = @"txtRAOP";
+				txtData = [Discovery raopTXTRecordData];
+			}
+			if (responseKey && txtData) {
+				responseInfo = @{responseKey: txtData};
+			}
+		}
+	}
+
+	if (!responseInfo) {
+		NSString *featureText = @AIRPLAY_CONFIG_FEATURES_PRIMARY;
+		NSArray<NSString *> *featureParts = [featureText componentsSeparatedByString:@","];
+		unsigned long long featureLow = featureParts.count > 0
+			? strtoull([featureParts[0] UTF8String], NULL, 0) : 0;
+		unsigned long long featureHigh = featureParts.count > 1
+			? strtoull([featureParts[1] UTF8String], NULL, 0) : 0;
+		unsigned long long featureValue = (featureHigh << 32) | (featureLow & 0xffffffffULL);
+		NSData *publicKey = [Discovery publicKeyData];
+		if (!publicKey || publicKey.length != 32) {
+			AirReceiverLog(@"Cannot construct /info response without a 32-byte Ed25519 public key");
+			[self sendStatus:500 reason:@"Internal Server Error" protocol:protocol cseq:cseq
+				 extraHeader:nil contentType:nil body:nil keepAlive:NO logHex:NO
+				 toSocket:socketDescriptor];
+			return;
+		}
+		NSMutableDictionary *info = [@{
+			@"deviceID": [Discovery deviceID],
+			@"deviceid": [Discovery deviceID],
+			@"macAddress": [Discovery deviceID],
+			@"features": [NSNumber numberWithUnsignedLongLong:featureValue],
+			@"model": @AIRPLAY_CONFIG_MODEL,
+			@"osBuildVersion": @"12B435",
+			@"protovers": @"1.0",
+			@"protocolVersion": @"1.0",
+			@"sourceVersion": @AIRPLAY_CONFIG_SOURCE_VERSION,
+			@"srcvers": @AIRPLAY_CONFIG_SOURCE_VERSION,
+			@"name": [Discovery displayName],
+			@"pk": publicKey,
+			@"pi": @"2e388006-13ba-4041-9a67-25dd4a43d536",
+			@"vv": @2,
+			@"statusFlags": @68,
+			@"keepAliveLowPower": @YES,
+			@"keepAliveSendStatsAsBody": @YES
+		} mutableCopy];
+		if (cseq.length > 0) {
+			NSDictionary *audioLatency = @{
+			@"type": @100, @"inputLatencyMicros": @0, @"outputLatencyMicros": @0,
+			@"audioType": @"default"
+			};
+			NSDictionary *audioLatencyAlt = @{
+			@"type": @101, @"inputLatencyMicros": @0, @"outputLatencyMicros": @0,
+			@"audioType": @"default"
+			};
+			NSDictionary *audioFormat = @{
+			@"type": @100, @"audioInputFormats": @0x3fffffc, @"audioOutputFormats": @0x3fffffc
+			};
+			NSDictionary *audioFormatAlt = @{
+			@"type": @101, @"audioInputFormats": @0x3fffffc, @"audioOutputFormats": @0x3fffffc
+			};
+			NSDictionary *display = @{
+			@"uuid": @"e0ff8a27-6738-3d56-8a16-cc53aacee925",
+			@"widthPhysical": @0, @"heightPhysical": @0, @"width": @1024, @"height": @768,
+			@"widthPixels": @1024, @"heightPixels": @768, @"rotation": @NO,
+			@"refreshRate": @60.0, @"maxFPS": @60, @"overscanned": @NO, @"features": @14
+			};
+			info[@"initialVolume"] = @0.0;
+			info[@"audioLatencies"] = @[audioLatency, audioLatencyAlt];
+			info[@"audioFormats"] = @[audioFormat, audioFormatAlt];
+			info[@"displays"] = @[display];
+		}
+		responseInfo = info;
+	}
+
 	NSError *error = nil;
-	NSData *body = [NSPropertyListSerialization dataWithPropertyList:info
-															 format:NSPropertyListXMLFormat_v1_0
+	NSData *body = [NSPropertyListSerialization dataWithPropertyList:responseInfo
+															 format:NSPropertyListBinaryFormat_v1_0
 															options:0
 															  error:&error];
 	if (!body) {
 		AirReceiverLog(@"Could not serialize /info plist: %@", error);
-		[self sendStatus:500 reason:@"Internal Server Error" body:nil toSocket:socketDescriptor];
+		[self sendStatus:500 reason:@"Internal Server Error" protocol:protocol cseq:cseq
+			 extraHeader:nil contentType:nil body:nil keepAlive:NO logHex:NO
+			 toSocket:socketDescriptor];
 		return;
 	}
-	[self sendStatus:200 reason:@"OK" contentType:@"text/x-apple-plist+xml"
-				body:body keepAlive:keepAlive toSocket:socketDescriptor];
+	[self sendStatus:200 reason:@"OK" protocol:protocol cseq:cseq extraHeader:nil
+		  contentType:@"application/x-apple-binary-plist" body:body
+		  keepAlive:keepAlive logHex:YES toSocket:socketDescriptor];
 }
 
 - (void)sendStatus:(NSInteger)status
 			reason:(NSString *)reason
 			  body:(NSData *)body
 		  toSocket:(int)socketDescriptor {
-	[self sendStatus:status reason:reason contentType:@"text/plain" body:body
-		  keepAlive:NO toSocket:socketDescriptor];
+	[self sendStatus:status reason:reason protocol:@"HTTP/1.1" cseq:nil extraHeader:nil
+		  contentType:@"text/plain" body:body keepAlive:NO logHex:NO
+		  toSocket:socketDescriptor];
 }
 
 - (void)sendStatus:(NSInteger)status
@@ -403,8 +515,10 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 		  protocol:(NSString *)protocol
 			   cseq:(NSString *)cseq
 	   extraHeader:(NSString *)extraHeader
+	   contentType:(NSString *)contentType
 			  body:(NSData *)body
 		  keepAlive:(BOOL)keepAlive
+		  logHex:(BOOL)logHex
 		  toSocket:(int)socketDescriptor {
 	NSData *payload = body ?: [NSData data];
 	NSMutableString *headers = [NSMutableString stringWithFormat:
@@ -415,6 +529,10 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 	if (extraHeader.length > 0) {
 		[headers appendString:extraHeader];
 	}
+	if (contentType.length > 0) {
+		[headers appendFormat:@"Content-Type: %@\r\n", contentType];
+	}
+	[headers appendString:@"Server: AirTunes/220.68\r\n"];
 	[headers appendFormat:@"Content-Length: %lu\r\nConnection: %@\r\n\r\n",
 	 (unsigned long)payload.length, keepAlive ? @"keep-alive" : @"close"];
 	NSMutableData *response = [NSMutableData dataWithData:[headers dataUsingEncoding:NSUTF8StringEncoding]];
@@ -431,34 +549,15 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 		remaining -= (size_t)sent;
 	}
 	AirReceiverLog(@"%@ response: %ld %@", protocol, (long)status, reason);
-}
-
-- (void)sendStatus:(NSInteger)status
-			reason:(NSString *)reason
-	   contentType:(NSString *)contentType
-			  body:(NSData *)body
-		  keepAlive:(BOOL)keepAlive
-		  toSocket:(int)socketDescriptor {
-	NSData *payload = body ?: [NSData data];
-	NSString *headers = [NSString stringWithFormat:
-						 @"HTTP/1.1 %ld %@\r\nContent-Type: %@\r\nContent-Length: %lu\r\nConnection: %@\r\n\r\n",
-						 (long)status, reason, contentType, (unsigned long)payload.length,
-						 keepAlive ? @"keep-alive" : @"close"];
-	NSMutableData *response = [NSMutableData dataWithData:[headers dataUsingEncoding:NSUTF8StringEncoding]];
-	[response appendData:payload];
-
-	const uint8_t *bytes = response.bytes;
-	size_t remaining = response.length;
-	while (remaining > 0) {
-		ssize_t sent = send(socketDescriptor, bytes, remaining, 0);
-		if (sent <= 0) {
-			AirReceiverLog(@"HTTP response write failed: %s", strerror(errno));
-			return;
+	if (logHex) {
+		NSMutableString *hex = [NSMutableString stringWithCapacity:response.length * 2];
+		const uint8_t *responseBytes = response.bytes;
+		for (NSUInteger index = 0; index < response.length; index++) {
+			[hex appendFormat:@"%02x", responseBytes[index]];
 		}
-		bytes += sent;
-		remaining -= (size_t)sent;
+		AirReceiverLog(@"Full /info response hex (%lu bytes): %@",
+					   (unsigned long)response.length, hex);
 	}
-	AirReceiverLog(@"HTTP response: %ld %@", (long)status, reason);
 }
 
 - (void)stop {

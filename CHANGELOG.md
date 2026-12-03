@@ -14,3 +14,10 @@
 - Ghi request/header chính, response status và nguyên nhân request lỗi; phân biệt status line RTSP/HTTP, đọc header tối đa 64 KiB, body nhị phân tối đa 1 MiB, hỗ trợ nhiều request keep-alive và log hex khi từ chối request.
 - Thêm build ID ở màn hình chờ và artifact mang commit ngắn; thêm `AirPlayConfig.h` cho các TXT record chính.
 - Pairing, FairPlay, H.264 receive/decode/display, audio, background mode và watchdog vẫn chưa được triển khai. Không coi các giai đoạn này là hoàn tất.
+
+## M1 — `/info` response and persistent identity
+
+- Giữ protocol version từ request line và trả RTSP status line, CSeq, `Server: AirTunes/220.68`, `Content-Type` và body length đồng nhất cho response.
+- Trả binary plist; đọc qualifier request để trả `txtAirPlay`/`txtRAOP` TXT bytes theo logic `raop_handler_info` của UxPlay; thông tin thường có identity, feature bitmask, audio capabilities và display.
+- Vendor TweetNaCl public-domain implementation; tạo và tái dùng Ed25519 identity ở `/var/mobile/Library/airreceiver_key.bin`. Cùng public key được dùng trong TXT records và `/info`; log full `/info` response bytes.
+- Mốc hiển thị `M1` cùng build ID. Cần xác minh trên iPhone thật rằng `GET /info` được chấp nhận và xuất hiện request `POST /pair-setup`; CI chỉ xác nhận build/package và nội dung binary.
