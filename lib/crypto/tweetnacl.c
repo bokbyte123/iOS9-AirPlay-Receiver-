@@ -53,7 +53,8 @@ sv ts64(u8 *x,u64 u)
 
 static int vn(const u8 *x,const u8 *y,int n)
 {
-  u32 i,d = 0;
+  int i;
+  u32 d = 0;
   FOR(i,n) d |= x[i]^y[i];
   return (1 & ((d - 1) >> 8)) - 1;
 }
@@ -712,6 +713,7 @@ int crypto_sign(u8 *sm,u64 *smlen,const u8 *m,u64 n,const u8 *sk)
 {
   u8 d[64],h[64],r[64];
   i64 i,j,x[64];
+  u64 k;
   gf p[4];
 
   crypto_hash(d, sk, 32);
@@ -720,7 +722,7 @@ int crypto_sign(u8 *sm,u64 *smlen,const u8 *m,u64 n,const u8 *sk)
   d[31] |= 64;
 
   *smlen = n+64;
-  FOR(i,n) sm[64 + i] = m[i];
+  for (k = 0;k < n;++k) sm[64 + k] = m[k];
   FOR(i,32) sm[32 + i] = d[32 + i];
 
   crypto_hash(r, sm+32, n+32);
@@ -779,6 +781,7 @@ static int unpackneg(gf r[4],const u8 p[32])
 int crypto_sign_open(u8 *m,u64 *mlen,const u8 *sm,u64 n,const u8 *pk)
 {
   int i;
+  u64 j;
   u8 t[32],h[64];
   gf p[4],q[4];
 
@@ -787,7 +790,7 @@ int crypto_sign_open(u8 *m,u64 *mlen,const u8 *sm,u64 n,const u8 *pk)
 
   if (unpackneg(q,pk)) return -1;
 
-  FOR(i,n) m[i] = sm[i];
+  for (j = 0;j < n;++j) m[j] = sm[j];
   FOR(i,32) m[i+32] = pk[i];
   crypto_hash(h,m,n);
   reduce(h);
@@ -799,11 +802,11 @@ int crypto_sign_open(u8 *m,u64 *mlen,const u8 *sm,u64 n,const u8 *pk)
 
   n -= 64;
   if (crypto_verify_32(sm, t)) {
-    FOR(i,n) m[i] = 0;
+    for (j = 0;j < n;++j) m[j] = 0;
     return -1;
   }
 
-  FOR(i,n) m[i] = sm[i + 64];
+  for (j = 0;j < n;++j) m[j] = sm[j + 64];
   *mlen = n;
   return 0;
 }

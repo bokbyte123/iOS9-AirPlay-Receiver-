@@ -1,2 +1,3 @@
 TweetNaCl C implementation and header from https://tweetnacl.cr.yp.to/20140427/
 TweetNaCl is in the public domain.
+The C implementation uses signedness-safe loop indices for the project clang build.
