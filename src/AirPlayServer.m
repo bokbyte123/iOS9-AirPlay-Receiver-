@@ -8,6 +8,7 @@
 #import "AirReceiverLog.h"
 #import "Discovery.h"
 #import "AirPlayConfig.h"
+#import <CommonCrypto/CommonCryptor.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <arpa/inet.h>
 #import <errno.h>
