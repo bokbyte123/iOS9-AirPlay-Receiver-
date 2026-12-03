@@ -21,3 +21,4 @@
 - Trả binary plist; đọc qualifier request để trả `txtAirPlay`/`txtRAOP` TXT bytes theo logic `raop_handler_info` của UxPlay; thông tin thường có identity, feature bitmask, audio capabilities và display.
 - Vendor TweetNaCl public-domain implementation; tạo và tái dùng Ed25519 identity ở `/var/mobile/Library/airreceiver_key.bin`. Cùng public key được dùng trong TXT records và `/info`; log full `/info` response bytes.
 - Mốc hiển thị `M1` cùng build ID. Cần xác minh trên iPhone thật rằng `GET /info` được chấp nhận và xuất hiện request `POST /pair-setup`; CI chỉ xác nhận build/package và nội dung binary.
+- CI chuyển sang runner `macos-15-intel` sau khi `macos-latest` (ARM64) hết thời gian chờ trước khi khởi chạy job.
