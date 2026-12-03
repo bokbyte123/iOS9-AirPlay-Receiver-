@@ -61,6 +61,30 @@ jobs:
               stub.read_text() for stub in stubs
           )):
               raise SystemExit("Simulator architecture remains in an iOS device SDK stub")
+
+          system_stub = sdk / "usr/lib/libSystem.B.tbd"
+          system_content = system_stub.read_text()
+          symbols_match = re.search(r"symbols:\s*\[", system_content)
+          if not symbols_match:
+              raise SystemExit("Could not locate libSystem exports in the iOS 9.3 SDK")
+          symbols_start = symbols_match.start()
+          symbols_insert = symbols_match.end()
+          symbols_end = system_content.find("]", symbols_insert)
+          if symbols_end < 0:
+              raise SystemExit("Malformed libSystem exports in the iOS 9.3 SDK")
+          symbols = system_content[symbols_insert:symbols_end]
+          missing_symbols = [
+              symbol for symbol in ("_memcmp", "_memcpy", "_memset")
+              if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(symbol)}(?![A-Za-z0-9_])", symbols)
+          ]
+          if missing_symbols:
+              system_content = (
+                  system_content[:symbols_insert] +
+                  " " + ", ".join(missing_symbols) + "," +
+                  system_content[symbols_insert:]
+              )
+              system_stub.write_text(system_content)
+          print(f"Added missing public libc exports to {system_stub.name}: {', '.join(missing_symbols) or 'already present'}")
           PY
 
       - name: Build package
