@@ -1,8 +1,6 @@
 #ifndef AIRRECEIVER_BUILD_H
 #define AIRRECEIVER_BUILD_H
 
-#ifndef AIRRECEIVER_BUILD_ID
 #define AIRRECEIVER_BUILD_ID "dev"
-#endif
 
 #endif

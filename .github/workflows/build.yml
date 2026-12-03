@@ -32,8 +32,10 @@ jobs:
         shell: bash
         run: |
           BUILD_ID="$(git rev-parse --short=7 "$GITHUB_SHA")"
+          printf '#ifndef AIRRECEIVER_BUILD_H\n#define AIRRECEIVER_BUILD_H\n#define AIRRECEIVER_BUILD_ID "%s"\n#endif\n' \
+            "$BUILD_ID" > src/AirReceiverBuild.h
           set -o pipefail
-          make package FINALPACKAGE=1 AIRRECEIVER_BUILD_ID="$BUILD_ID" 2>&1 | tee "$RUNNER_TEMP/airreceiver9-build.log"
+          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/airreceiver9-build.log"
           PACKAGE="$(find packages -maxdepth 1 -type f -name '*.deb' -print -quit)"
           if [[ -z "$PACKAGE" ]]; then
             echo "Build completed without producing a Debian package" >&2
