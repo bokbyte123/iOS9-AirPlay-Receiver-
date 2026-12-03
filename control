@@ -1,0 +1,9 @@
+Package: com.user.airreceiver9
+Name: AirReceiver9
+Version: 0.1.0
+Architecture: iphoneos-arm
+Depends: firmware (>= 9.0)
+Section: Utilities
+Description: AirPlay mirroring receiver for iOS 9
+Maintainer: AirReceiver9
+Author: AirReceiver9

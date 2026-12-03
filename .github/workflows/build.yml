@@ -1,0 +1,40 @@
+name: Build AirReceiver9
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: brew install ldid dpkg
+
+      - name: Install Theos and iOS 9.3 SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          export THEOS="$RUNNER_TEMP/theos"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          git clone --recursive https://github.com/theos/theos.git "$THEOS"
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$RUNNER_TEMP/sdks"
+          git -C "$RUNNER_TEMP/sdks" sparse-checkout set iPhoneOS9.3.sdk
+          mkdir -p "$THEOS/sdks"
+          cp -R "$RUNNER_TEMP/sdks/iPhoneOS9.3.sdk" "$THEOS/sdks/"
+
+      - name: Build package
+        shell: bash
+        run: |
+          set -o pipefail
+          make package FINALPACKAGE=1 2>&1 | tee "$RUNNER_TEMP/airreceiver9-build.log"
+
+      - name: Upload Debian package
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirReceiver9-deb
+          path: packages/*.deb
+          if-no-files-found: error
