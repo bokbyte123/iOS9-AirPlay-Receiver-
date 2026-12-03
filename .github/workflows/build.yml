@@ -41,6 +41,15 @@ jobs:
             echo "Build completed without producing a Debian package" >&2
             exit 1
           fi
+          dpkg-deb -c "$PACKAGE"
+          CHECK_DIR="$RUNNER_TEMP/airreceiver9-package-check"
+          dpkg-deb -x "$PACKAGE" "$CHECK_DIR"
+          BINARY="$CHECK_DIR/Applications/AirReceiver9.app/AirReceiver9"
+          test -x "$BINARY"
+          strings "$BINARY" | grep -Fx "$BUILD_ID"
+          strings "$BINARY" | grep -F 'airreceiver.log'
+          strings "$BINARY" | grep -Fx 'Copy'
+          strings "$BINARY" | grep -F 'generalPasteboard'
           mv "$PACKAGE" "packages/AirReceiver9-${BUILD_ID}.deb"
 
       - name: Upload Debian package
