@@ -88,9 +88,15 @@ int main(void) {
 		deriveKey("Pair-Verify-AES-IV", clientSharedSecret, aesIV);
 		cryptCTR(aesKey, aesIV, responseBytes + 32, decryptedServerSignature);
 		uint8_t serverSignedMessage[128] = {0}, recoveredMessage[64];
+		uint8_t expectedServerSignedMessage[128];
 		memcpy(serverSignedMessage, decryptedServerSignature, 64);
 		memcpy(serverSignedMessage + 64, responseBytes, 32);
 		memcpy(serverSignedMessage + 96, clientXPublicKey, 32);
+		unsigned long long expectedServerSignedLength = 0;
+		assert(crypto_sign(expectedServerSignedMessage, &expectedServerSignedLength,
+						   serverSignedMessage + 64, 64, receiverSecretKey) == 0);
+		assert(expectedServerSignedLength == sizeof(expectedServerSignedMessage));
+		assert(memcmp(decryptedServerSignature, expectedServerSignedMessage, 64) == 0);
 		unsigned long long recoveredLength = 0;
 		assert(crypto_sign_open(recoveredMessage, &recoveredLength, serverSignedMessage,
 								sizeof(serverSignedMessage), receiverPublicKey) == 0);
