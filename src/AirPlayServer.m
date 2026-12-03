@@ -897,6 +897,7 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 			} else {
 				AirReceiverLog(@"Unsupported RTSP request: method=%s path=%s", method, path);
 				[self logUnknownRequestBody:buffer + headerEnd length:contentLength];
+				keepAlive = YES;
 				[self sendStatus:501 reason:@"Not Implemented" protocol:responseProtocol cseq:cseq
 					 extraHeader:nil contentType:nil body:nil keepAlive:keepAlive logHex:NO
 					 toSocket:clientSocket];
