@@ -9,6 +9,11 @@ static NSString * const AirPlaySourceVersion = @"220.68";
 static NSString * const AirPlayFeatures = @"0x5A7FFEE6,0x0";
 static NSString * const AirPlayPublicKey = @"b07727d6f6cd6e08b58ede525ec3cdeaa252ad9f683feb212ef8a205246554e7";
 static NSString * const AirPlayDeviceUUID = @"2e388006-13ba-4041-9a67-25dd4a43d536";
+static NSString * const AirPlayRAOPKeys[] = {@"txtvers", @"ch", @"cn", @"da", @"et", @"md", @"pw", @"sr",
+	@"ss", @"tp", @"vn", @"vs", @"am", @"sf", @"ft", @"pk", @"vv"};
+static NSString * const AirPlayRAOPValues[] = {@"1", @"2", @"0,1,2,3", @"true", @"0,3,5", @"0,1,2", @"false",
+	@"44100", @"16", @"UDP", @"65537", @"220.68", @"AppleTV3,2", @"0x4",
+	@"0x5A7FFEE6,0x0", @"b07727d6f6cd6e08b58ede525ec3cdeaa252ad9f683feb212ef8a205246554e7", @"2"};
 
 @interface Discovery ()
 @property (nonatomic, assign) DNSServiceRef airplayRef;
@@ -157,13 +162,8 @@ static void AirReceiverDNSServiceCallback(DNSServiceRef serviceRef,
 
 	TXTRecordRef raopTXT;
 	TXTRecordCreate(&raopTXT, 0, NULL);
-	NSString *raopValues[] = {@"txtvers", @"ch", @"cn", @"da", @"et", @"md", @"pw", @"sr",
-		@"ss", @"tp", @"vn", @"vs", @"am", @"sf", @"ft", @"pk", @"vv"};
-	NSString *raopContents[] = {@"1", @"2", @"0,1,2,3", @"true", @"0,3,5", @"0,1,2", @"false",
-		@"44100", @"16", @"UDP", @"65537", AirPlaySourceVersion, AirPlayModel, @"0x4",
-		AirPlayFeatures, AirPlayPublicKey, @"2"};
-	for (NSUInteger index = 0; index < sizeof(raopValues) / sizeof(raopValues[0]); index++) {
-		if (![self setTXTValue:raopContents[index] forKey:raopValues[index] inRecord:&raopTXT]) {
+	for (NSUInteger index = 0; index < sizeof(AirPlayRAOPKeys) / sizeof(AirPlayRAOPKeys[0]); index++) {
+		if (![self setTXTValue:AirPlayRAOPValues[index] forKey:AirPlayRAOPKeys[index] inRecord:&raopTXT]) {
 			TXTRecordDeallocate(&raopTXT);
 			[self stopServices];
 			return;

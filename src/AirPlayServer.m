@@ -49,11 +49,13 @@ static const NSUInteger AirPlayMaximumBodySize = 1024 * 1024;
 	setsockopt(serverSocket, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
 
 	struct sockaddr_in address;
-	memset(&address, 0, sizeof(address));
 	address.sin_len = sizeof(address);
 	address.sin_family = AF_INET;
 	address.sin_port = htons(7000);
 	address.sin_addr.s_addr = htonl(INADDR_ANY);
+	for (NSUInteger index = 0; index < sizeof(address.sin_zero); index++) {
+		address.sin_zero[index] = 0;
+	}
 	if (bind(serverSocket, (struct sockaddr *)&address, sizeof(address)) < 0 ||
 		listen(serverSocket, 8) < 0) {
 		AirReceiverLog(@"Could not listen on TCP 7000: %s", strerror(errno));
@@ -109,7 +111,8 @@ static const NSUInteger AirPlayMaximumBodySize = 1024 * 1024;
 		return -1;
 	}
 	for (size_t index = 0; index <= length - 4; index++) {
-		if (memcmp(buffer + index, "\r\n\r\n", 4) == 0) {
+		if (buffer[index] == '\r' && buffer[index + 1] == '\n' &&
+			buffer[index + 2] == '\r' && buffer[index + 3] == '\n') {
 			return (ssize_t)(index + 4);
 		}
 	}
