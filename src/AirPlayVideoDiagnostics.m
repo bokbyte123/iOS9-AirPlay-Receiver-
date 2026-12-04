@@ -17,6 +17,20 @@ static uint64_t AirPlayVideoOtherPacketCount;
 static uint64_t AirPlayVideoDecodedPacketCount;
 static uint64_t AirPlayVideoNALFailureCount;
 static uint64_t AirPlayVideoEnqueuedFrameCount;
+static uint64_t AirPlayVideoWindowInputCount;
+static uint64_t AirPlayVideoWindowOutputCount;
+static uint64_t AirPlayVideoWindowBytes;
+static uint64_t AirPlayVideoWindowDrops;
+static double AirPlayVideoWindowLatencyTotal;
+static double AirPlayVideoWindowLatencyMaximum;
+static double AirPlayVideoWindowMainStallMaximum;
+static NSUInteger AirPlayVideoQueueDepth;
+static NSUInteger AirPlayVideoWidth;
+static NSUInteger AirPlayVideoHeight;
+static uint8_t AirPlayVideoProfile;
+static uint8_t AirPlayVideoLevel;
+static NSString *AirPlayVideoDisplayProfile = @"A";
+static NSTimeInterval AirPlayVideoLastFeedback;
 static NSInteger AirPlayVideoLayerStatus = -1;
 static NSString *AirPlayVideoLayerError = @"none";
 
@@ -30,6 +44,20 @@ void AirPlayVideoDiagnosticsReset(void) {
 		AirPlayVideoDecodedPacketCount = 0;
 		AirPlayVideoNALFailureCount = 0;
 		AirPlayVideoEnqueuedFrameCount = 0;
+		AirPlayVideoWindowInputCount = 0;
+		AirPlayVideoWindowOutputCount = 0;
+		AirPlayVideoWindowBytes = 0;
+		AirPlayVideoWindowDrops = 0;
+		AirPlayVideoWindowLatencyTotal = 0;
+		AirPlayVideoWindowLatencyMaximum = 0;
+		AirPlayVideoWindowMainStallMaximum = 0;
+		AirPlayVideoQueueDepth = 0;
+		AirPlayVideoWidth = 0;
+		AirPlayVideoHeight = 0;
+		AirPlayVideoProfile = 0;
+		AirPlayVideoLevel = 0;
+		AirPlayVideoDisplayProfile = @"A";
+		AirPlayVideoLastFeedback = 0;
 		AirPlayVideoLayerStatus = -1;
 		AirPlayVideoLayerError = @"none";
 	}
@@ -48,6 +76,13 @@ void AirPlayVideoDiagnosticsRecordPacket(uint8_t type) {
 	}
 }
 
+void AirPlayVideoDiagnosticsRecordVideoInput(NSUInteger bytes) {
+	@synchronized (AirPlayVideoDiagnosticsLock()) {
+		AirPlayVideoWindowInputCount++;
+		AirPlayVideoWindowBytes += bytes;
+	}
+}
+
 void AirPlayVideoDiagnosticsRecordDecode(BOOL valid) {
 	@synchronized (AirPlayVideoDiagnosticsLock()) {
 		if (valid) {
@@ -58,11 +93,55 @@ void AirPlayVideoDiagnosticsRecordDecode(BOOL valid) {
 	}
 }
 
-void AirPlayVideoDiagnosticsRecordEnqueued(NSInteger layerStatus) {
+void AirPlayVideoDiagnosticsRecordEnqueued(NSInteger layerStatus, NSTimeInterval receivedAt) {
 	@synchronized (AirPlayVideoDiagnosticsLock()) {
 		AirPlayVideoEnqueuedFrameCount++;
+		AirPlayVideoWindowOutputCount++;
+		double latency = MAX(0, NSProcessInfo.processInfo.systemUptime - receivedAt) * 1000.0;
+		AirPlayVideoWindowLatencyTotal += latency;
+		AirPlayVideoWindowLatencyMaximum = MAX(AirPlayVideoWindowLatencyMaximum, latency);
 		AirPlayVideoLayerStatus = layerStatus;
 		AirPlayVideoLayerError = @"none";
+	}
+}
+
+void AirPlayVideoDiagnosticsRecordDrop(NSUInteger count) {
+	@synchronized (AirPlayVideoDiagnosticsLock()) {
+		AirPlayVideoWindowDrops += count;
+	}
+}
+
+void AirPlayVideoDiagnosticsSetQueueDepth(NSUInteger count) {
+	@synchronized (AirPlayVideoDiagnosticsLock()) {
+		AirPlayVideoQueueDepth = count;
+	}
+}
+
+void AirPlayVideoDiagnosticsRecordMainStall(double milliseconds) {
+	@synchronized (AirPlayVideoDiagnosticsLock()) {
+		AirPlayVideoWindowMainStallMaximum = MAX(AirPlayVideoWindowMainStallMaximum, milliseconds);
+	}
+}
+
+void AirPlayVideoDiagnosticsRecordFeedback(void) {
+	@synchronized (AirPlayVideoDiagnosticsLock()) {
+		AirPlayVideoLastFeedback = NSProcessInfo.processInfo.systemUptime;
+	}
+}
+
+void AirPlayVideoDiagnosticsSetDisplayProfile(NSString *name) {
+	@synchronized (AirPlayVideoDiagnosticsLock()) {
+		AirPlayVideoDisplayProfile = [name copy] ?: @"A";
+	}
+}
+
+void AirPlayVideoDiagnosticsSetFormat(NSUInteger width, NSUInteger height,
+										 uint8_t profile, uint8_t level) {
+	@synchronized (AirPlayVideoDiagnosticsLock()) {
+		AirPlayVideoWidth = width;
+		AirPlayVideoHeight = height;
+		AirPlayVideoProfile = profile;
+		AirPlayVideoLevel = level;
 	}
 }
 
@@ -75,7 +154,8 @@ void AirPlayVideoDiagnosticsSetLayerStatus(NSInteger layerStatus, NSError *error
 
 NSDictionary<NSString *, id> *AirPlayVideoDiagnosticsSnapshot(void) {
 	@synchronized (AirPlayVideoDiagnosticsLock()) {
-		return @{
+		NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+		NSDictionary *snapshot = @{
 			@"pkts": @(AirPlayVideoPacketCount),
 			@"video": @(AirPlayVideoDataPacketCount),
 			@"codec": @(AirPlayVideoCodecPacketCount),
@@ -84,8 +164,31 @@ NSDictionary<NSString *, id> *AirPlayVideoDiagnosticsSnapshot(void) {
 			@"decOK": @(AirPlayVideoDecodedPacketCount),
 			@"nalErr": @(AirPlayVideoNALFailureCount),
 			@"enq": @(AirPlayVideoEnqueuedFrameCount),
+			@"inFPS": @(AirPlayVideoWindowInputCount),
+			@"outFPS": @(AirPlayVideoWindowOutputCount),
+			@"kbps": @(AirPlayVideoWindowBytes * 8 / 1000),
+			@"latAvg": @(AirPlayVideoWindowOutputCount
+				? AirPlayVideoWindowLatencyTotal / AirPlayVideoWindowOutputCount : 0),
+			@"latMax": @(AirPlayVideoWindowLatencyMaximum),
+			@"queue": @(AirPlayVideoQueueDepth),
+			@"drop": @(AirPlayVideoWindowDrops),
+			@"mainStall": @(AirPlayVideoWindowMainStallMaximum),
+			@"fbGap": @(AirPlayVideoLastFeedback > 0 ? now - AirPlayVideoLastFeedback : -1),
+			@"width": @(AirPlayVideoWidth),
+			@"height": @(AirPlayVideoHeight),
+			@"profile": @(AirPlayVideoProfile),
+			@"level": @(AirPlayVideoLevel),
+			@"displayProfile": AirPlayVideoDisplayProfile ?: @"A",
 			@"layerStatus": @(AirPlayVideoLayerStatus),
 			@"err": AirPlayVideoLayerError ?: @"none"
 		};
+		AirPlayVideoWindowInputCount = 0;
+		AirPlayVideoWindowOutputCount = 0;
+		AirPlayVideoWindowBytes = 0;
+		AirPlayVideoWindowDrops = 0;
+		AirPlayVideoWindowLatencyTotal = 0;
+		AirPlayVideoWindowLatencyMaximum = 0;
+		AirPlayVideoWindowMainStallMaximum = 0;
+		return snapshot;
 	}
 }

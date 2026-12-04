@@ -131,7 +131,7 @@ jobs:
           PY
           test -x "$BINARY"
           strings "$BINARY" | grep -Fx "$BUILD_ID"
-          strings "$BINARY" | grep -F 'M6 | build'
+          strings "$BINARY" | grep -F 'M7 | build'
           strings "$BINARY" | grep -F 'airreceiver.log'
           strings "$BINARY" | grep -F 'airreceiver_key.bin'
           strings "$BINARY" | grep -F 'AirPlay TXT vs /info txtAirPlay'
@@ -160,11 +160,17 @@ jobs:
           strings "$BINARY" | grep -F 'video: first frame displayed'
           strings "$BINARY" | grep -F 'Mirror AES-CTR calibration candidates'
           strings "$BINARY" | grep -F 'Mirror decrypt calibration selected'
-          strings "$BINARY" | grep -F 'mirror stats: pkts='
+          strings "$BINARY" | grep -F 'M7 stats: in fps='
+          strings "$BINARY" | grep -F 'SPS changed: actual'
+          strings "$BINARY" | grep -F 'drop until IDR'
+          strings "$BINARY" | grep -F 'TCP_NODELAY'
+          strings "$BINARY" | grep -F 'SO_RCVBUF'
+          strings "$BINARY" | grep -F '/info display profile'
+          strings "$BINARY" | grep -F 'Display profile changed to'
           strings "$BINARY" | grep -F 'CMVideoFormatDescriptionCreateFromH264ParameterSets OSStatus='
-          strings "$BINARY" | grep -F 'CMBlockBufferCreateWithMemoryBlock OSStatus='
-          strings "$BINARY" | grep -F 'CMSampleBufferCreate OSStatus='
-          strings "$BINARY" | grep -F 'AVSampleBufferDisplayLayer status=failed'
+          strings "$BINARY" | grep -F 'Video block buffer creation failed: OSStatus='
+          strings "$BINARY" | grep -F 'CMSampleBufferCreate failed: OSStatus='
+          strings "$BINARY" | grep -F 'AVSampleBufferDisplayLayer failed:'
           if grep -Fq 'sendStatus:455' src/AirPlayServer.m; then
             echo "RECORD must never return RTSP 455" >&2
             exit 1

@@ -3,7 +3,15 @@
 
 void AirPlayVideoDiagnosticsReset(void);
 void AirPlayVideoDiagnosticsRecordPacket(uint8_t type);
+void AirPlayVideoDiagnosticsRecordVideoInput(NSUInteger bytes);
 void AirPlayVideoDiagnosticsRecordDecode(BOOL valid);
-void AirPlayVideoDiagnosticsRecordEnqueued(NSInteger layerStatus);
+void AirPlayVideoDiagnosticsRecordEnqueued(NSInteger layerStatus, NSTimeInterval receivedAt);
+void AirPlayVideoDiagnosticsRecordDrop(NSUInteger count);
+void AirPlayVideoDiagnosticsSetQueueDepth(NSUInteger count);
+void AirPlayVideoDiagnosticsRecordMainStall(double milliseconds);
+void AirPlayVideoDiagnosticsRecordFeedback(void);
+void AirPlayVideoDiagnosticsSetDisplayProfile(NSString *name);
+void AirPlayVideoDiagnosticsSetFormat(NSUInteger width, NSUInteger height,
+										 uint8_t profile, uint8_t level);
 void AirPlayVideoDiagnosticsSetLayerStatus(NSInteger layerStatus, NSError *error);
 NSDictionary<NSString *, id> *AirPlayVideoDiagnosticsSnapshot(void);

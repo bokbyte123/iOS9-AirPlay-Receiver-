@@ -1,5 +1,15 @@
 # Changelog
 
+## M7 — Low-latency mirror pipeline and telemetry
+
+- Record one-second input/output FPS, video kbps, SPS WxH/profile/level, receive-to-enqueue average/max latency, pending queue, overload drops, main-thread stall and `/feedback` gap in the screen overlay and log.
+- Give each RTSP peer its own serial high-QoS queue; separate mirror reader, bounded reusable packet pool, ordered user-interactive AES/NAL decoder and `AVSampleBufferDisplayLayer` readiness queue. Batch log file writes once per second off media/control paths.
+- Bound renderer backlog to three frames, drop stale reference chains until IDR, preserve the displayed image while waiting, set sample dependencies, and recover failed layers from the latest SPS/PPS.
+- Advertise display profiles A (1024x768), B (1280x720) and C (1920x1080), each at 30 FPS; two-finger long press cycles and persists the profile for the next `/info`/connection. UxPlay builds these fields from its configured display size, so the values are hints; the SPS log is the proof of the size actually sent by a client.
+- Add RTSP `TCP_NODELAY`, 1 MiB requested mirror `SO_RCVBUF`, and optional AspectFill control; AspectFit remains the default.
+- Keep successful packet/frame processing off the log path, emit the first-frame UI transition once, preallocate reusable receive buffers at 64 KiB, and report the display profile captured for the active connection.
+- The preceding real-device build `21a22b0` displayed video (`pkts=1051`, `dec=993`, `enq=992`, layer `Rendering`). M7 needs a new device run to establish A/B/C compliance and real FPS/latency; CI validates compilation and package contents only.
+
 ## M6 — Mirror AES-CTR calibration and video diagnostics
 
 - Đối chiếu UxPlay `crypto.c`/`mirror_buffer.c`: `sha_init()` thực thi SHA-512 dù một comment gọi là SHA-256; khóa mirror được trộn `ekey[16] || ecdh_secret[32]`, sau đó dẫn xuất AES-CTR key/IV từ nhãn `AirPlayStreamKey/IV<streamConnectionID>` và lấy 16 byte đầu.

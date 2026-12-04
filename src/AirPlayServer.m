@@ -8,12 +8,15 @@
 #import "AirReceiverLog.h"
 #import "Discovery.h"
 #import "AirPlayConfig.h"
+#import "AirPlayDisplayProfile.h"
+#import "AirPlayVideoDiagnostics.h"
 #import <CommonCrypto/CommonCryptor.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <arpa/inet.h>
 #import <errno.h>
 #import <fcntl.h>
 #import <netinet/in.h>
+#import <netinet/tcp.h>
 #import <stdint.h>
 #import <stdio.h>
 #import <stdlib.h>
@@ -158,7 +161,16 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 			AirReceiverLog(@"Socket %@ could not set SO_NOSIGPIPE: %s",
 						   connectionTag, strerror(errno));
 		}
-		dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+		if (setsockopt(clientSocket, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled)) < 0) {
+			AirReceiverLog(@"Socket %@ could not set TCP_NODELAY: %s",
+						   connectionTag, strerror(errno));
+		}
+		dispatch_queue_attr_t clientAttributes = dispatch_queue_attr_make_with_qos_class(
+			DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+		dispatch_queue_t clientQueue = dispatch_queue_create(
+			[[NSString stringWithFormat:@"com.user.airreceiver9.rtsp.%d", clientSocket] UTF8String],
+			clientAttributes);
+		dispatch_async(clientQueue, ^{
 			[self handleClient:clientSocket connectionTag:connectionTag];
 		});
 	}
@@ -896,6 +908,9 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 					   (AirPlayStringsEqual(path, "/feedback") ||
 						AirPlayStringsEqual(path, "/command") ||
 						AirPlayStringsEqual(path, "/event"))) {
+				if (AirPlayStringsEqual(path, "/feedback")) {
+					AirPlayVideoDiagnosticsRecordFeedback();
+				}
 				AirReceiverLog(@"POST %s success: %lu-byte body accepted",
 							   path, (unsigned long)contentLength);
 				[self sendStatus:200 reason:@"OK" protocol:responseProtocol cseq:cseq
@@ -1032,13 +1047,17 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 			NSDictionary *audioFormatAlt = @{
 			@"type": @101, @"audioInputFormats": @0x3fffffc, @"audioOutputFormats": @0x3fffffc
 			};
+			NSDictionary<NSString *, id> *profile = AirPlayDisplayProfileInfo();
 			NSDictionary *display = @{
 			@"uuid": @"e0ff8a27-6738-3d56-8a16-cc53aacee925",
-			@"widthPhysical": @0, @"heightPhysical": @0, @"width": @1024, @"height": @768,
-			@"widthPixels": @1024, @"heightPixels": @768, @"rotation": @NO,
+			@"widthPhysical": @0, @"heightPhysical": @0,
+			@"width": profile[@"width"], @"height": profile[@"height"],
+			@"widthPixels": profile[@"width"], @"heightPixels": profile[@"height"], @"rotation": @NO,
 			@"refreshRate": @(1.0 / 60.0), @"maxFPS": @30,
 			@"overscanned": @NO, @"features": @14
 			};
+			AirReceiverLog(@"/info display profile %@: %@x%@ @30",
+						   profile[@"name"], profile[@"width"], profile[@"height"]);
 			info[@"initialVolume"] = @0.0;
 			info[@"audioLatencies"] = @[audioLatency, audioLatencyAlt];
 			info[@"audioFormats"] = @[audioFormat, audioFormatAlt];

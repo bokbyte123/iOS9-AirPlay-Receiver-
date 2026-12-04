@@ -11,8 +11,10 @@ FOUNDATION_EXPORT NSString * const AirPlayVideoStatsNotification;
 @interface VideoRenderer : UIView
 
 - (void)setSequenceParameterSet:(NSData *)sps pictureParameterSet:(NSData *)pps;
-- (void)displayAVCCData:(NSData *)data presentationTimeNanoseconds:(uint64_t)timestamp;
+- (void)displayAVCCData:(NSData *)data presentationTimeNanoseconds:(uint64_t)timestamp
+			  receivedAt:(NSTimeInterval)receivedAt;
 - (void)reset;
 - (void)refreshDisplayStatus;
+- (void)setAspectFillEnabled:(BOOL)enabled;
 
 @end

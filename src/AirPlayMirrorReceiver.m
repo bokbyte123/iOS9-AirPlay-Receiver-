@@ -2,6 +2,7 @@
 #import "AirPlayMirrorProtocol.h"
 #import "AirReceiverLog.h"
 #import "AirPlayVideoDiagnostics.h"
+#import "AirPlayDisplayProfile.h"
 #import "VideoRenderer.h"
 #import <CommonCrypto/CommonCryptor.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -35,6 +36,182 @@ static const uint32_t AirPlayNTPToUnixEpoch = 2208988800U;
 }
 
 @end
+
+@interface AirPlayMirrorPacketBuffer : NSObject
+@property (nonatomic, strong) NSMutableData *payload;
+@property (nonatomic, assign) uint8_t type;
+@property (nonatomic, assign) uint64_t timestamp;
+@property (nonatomic, assign) NSTimeInterval receivedAt;
+@end
+
+@implementation AirPlayMirrorPacketBuffer
+- (instancetype)init {
+	self = [super init];
+	if (self) {
+		_payload = [NSMutableData dataWithLength:64 * 1024];
+	}
+	return self;
+}
+@end
+
+typedef struct {
+	const uint8_t *bytes;
+	size_t bitCount;
+	size_t offset;
+} AirPlayH264BitReader;
+
+static BOOL AirPlayH264ReadBits(AirPlayH264BitReader *reader, unsigned int count, uint32_t *value) {
+	if (count > 32 || reader->offset + count > reader->bitCount) {
+		return NO;
+	}
+	uint32_t result = 0;
+	for (unsigned int index = 0; index < count; index++) {
+		size_t bitOffset = reader->offset++;
+		result = (result << 1) | ((reader->bytes[bitOffset / 8] >> (7 - bitOffset % 8)) & 1);
+	}
+	*value = result;
+	return YES;
+}
+
+static BOOL AirPlayH264ReadUE(AirPlayH264BitReader *reader, uint32_t *value) {
+	unsigned int leadingZeroBits = 0;
+	uint32_t bit = 0;
+	while (leadingZeroBits < 32) {
+		if (!AirPlayH264ReadBits(reader, 1, &bit)) {
+			return NO;
+		}
+		if (bit) {
+			break;
+		}
+		leadingZeroBits++;
+	}
+	if (leadingZeroBits == 32) {
+		return NO;
+	}
+	uint32_t suffix = 0;
+	if (leadingZeroBits && !AirPlayH264ReadBits(reader, leadingZeroBits, &suffix)) {
+		return NO;
+	}
+	*value = ((1U << leadingZeroBits) - 1U) + suffix;
+	return YES;
+}
+
+static BOOL AirPlayH264ReadSE(AirPlayH264BitReader *reader, int32_t *value) {
+	uint32_t code = 0;
+	if (!AirPlayH264ReadUE(reader, &code)) {
+		return NO;
+	}
+	*value = (code & 1) ? (int32_t)((code + 1) / 2) : -(int32_t)(code / 2);
+	return YES;
+}
+
+static BOOL AirPlayH264SkipScalingList(AirPlayH264BitReader *reader, unsigned int size) {
+	int32_t lastScale = 8;
+	int32_t nextScale = 8;
+	for (unsigned int index = 0; index < size; index++) {
+		if (nextScale != 0) {
+			int32_t deltaScale = 0;
+			if (!AirPlayH264ReadSE(reader, &deltaScale)) {
+				return NO;
+			}
+			nextScale = (lastScale + deltaScale + 256) % 256;
+		}
+		lastScale = nextScale == 0 ? lastScale : nextScale;
+	}
+	return YES;
+}
+
+static BOOL AirPlayH264ParseSPS(NSData *sps, NSUInteger *width, NSUInteger *height,
+								uint8_t *profile, uint8_t *level) {
+	if (sps.length < 4) {
+		return NO;
+	}
+	const uint8_t *source = sps.bytes;
+	*profile = source[1];
+	*level = source[3];
+	NSMutableData *rbsp = [NSMutableData dataWithCapacity:sps.length - 1];
+	NSUInteger zeroCount = 0;
+	for (NSUInteger index = 1; index < sps.length; index++) {
+		uint8_t byte = source[index];
+		if (zeroCount >= 2 && byte == 3) {
+			zeroCount = 0;
+			continue;
+		}
+		[rbsp appendBytes:&byte length:1];
+		zeroCount = byte == 0 ? zeroCount + 1 : 0;
+	}
+	AirPlayH264BitReader reader = { rbsp.bytes, rbsp.length * 8, 0 };
+	uint32_t ignored = 0;
+	uint32_t chromaFormat = 1;
+	BOOL separateColourPlane = NO;
+	if (!AirPlayH264ReadBits(&reader, 8, &ignored) ||
+		!AirPlayH264ReadBits(&reader, 8, &ignored) ||
+		!AirPlayH264ReadBits(&reader, 8, &ignored) ||
+		!AirPlayH264ReadUE(&reader, &ignored)) {
+		return NO;
+	}
+	switch (*profile) {
+		case 100: case 110: case 122: case 244: case 44: case 83: case 86:
+		case 118: case 128: case 138: case 139: case 134: case 135:
+			if (!AirPlayH264ReadUE(&reader, &chromaFormat) || chromaFormat > 3) return NO;
+			if (chromaFormat == 3) {
+				if (!AirPlayH264ReadBits(&reader, 1, &ignored)) return NO;
+				separateColourPlane = ignored != 0;
+			}
+			if (!AirPlayH264ReadUE(&reader, &ignored) || !AirPlayH264ReadUE(&reader, &ignored) ||
+				!AirPlayH264ReadBits(&reader, 1, &ignored) || !AirPlayH264ReadBits(&reader, 1, &ignored)) return NO;
+			if (ignored) {
+				unsigned int listCount = chromaFormat == 3 ? 12 : 8;
+				for (unsigned int index = 0; index < listCount; index++) {
+					uint32_t present = 0;
+					if (!AirPlayH264ReadBits(&reader, 1, &present)) return NO;
+					if (present && !AirPlayH264SkipScalingList(&reader, index < 6 ? 16 : 64)) return NO;
+				}
+			}
+			break;
+	}
+	if (!AirPlayH264ReadUE(&reader, &ignored) || !AirPlayH264ReadUE(&reader, &ignored)) return NO;
+	uint32_t picOrderCountType = 0;
+	if (!AirPlayH264ReadUE(&reader, &picOrderCountType)) return NO;
+	if (picOrderCountType == 0) {
+		if (!AirPlayH264ReadUE(&reader, &ignored)) return NO;
+	} else if (picOrderCountType == 1) {
+		int32_t signedValue = 0;
+		uint32_t cycleCount = 0;
+		if (!AirPlayH264ReadBits(&reader, 1, &ignored) ||
+			!AirPlayH264ReadSE(&reader, &signedValue) || !AirPlayH264ReadSE(&reader, &signedValue) ||
+			!AirPlayH264ReadUE(&reader, &cycleCount) || cycleCount > 255) return NO;
+		for (uint32_t index = 0; index < cycleCount; index++) {
+			if (!AirPlayH264ReadSE(&reader, &signedValue)) return NO;
+		}
+	} else if (picOrderCountType > 2) {
+		return NO;
+	}
+	uint32_t widthInMbsMinus1 = 0, heightInMapUnitsMinus1 = 0;
+	uint32_t frameMbsOnly = 0, cropping = 0;
+	if (!AirPlayH264ReadUE(&reader, &ignored) || !AirPlayH264ReadBits(&reader, 1, &ignored) ||
+		!AirPlayH264ReadUE(&reader, &widthInMbsMinus1) ||
+		!AirPlayH264ReadUE(&reader, &heightInMapUnitsMinus1) ||
+		!AirPlayH264ReadBits(&reader, 1, &frameMbsOnly)) return NO;
+	if (!frameMbsOnly && !AirPlayH264ReadBits(&reader, 1, &ignored)) return NO;
+	if (!AirPlayH264ReadBits(&reader, 1, &ignored) || !AirPlayH264ReadBits(&reader, 1, &cropping)) return NO;
+	uint32_t cropLeft = 0, cropRight = 0, cropTop = 0, cropBottom = 0;
+	if (cropping && (!AirPlayH264ReadUE(&reader, &cropLeft) ||
+		!AirPlayH264ReadUE(&reader, &cropRight) || !AirPlayH264ReadUE(&reader, &cropTop) ||
+		!AirPlayH264ReadUE(&reader, &cropBottom))) return NO;
+	uint32_t chromaArrayType = separateColourPlane ? 0 : chromaFormat;
+	uint32_t cropUnitX = chromaArrayType == 0 || chromaArrayType == 3 ? 1 : 2;
+	uint32_t cropUnitY = (chromaArrayType == 0 ? 2 : (chromaArrayType == 1 ? 2 : 1)) *
+		(2 - frameMbsOnly);
+	uint64_t codedWidth = ((uint64_t)widthInMbsMinus1 + 1) * 16;
+	uint64_t codedHeight = (2 - frameMbsOnly) * ((uint64_t)heightInMapUnitsMinus1 + 1) * 16;
+	uint64_t horizontalCrop = (uint64_t)(cropLeft + cropRight) * cropUnitX;
+	uint64_t verticalCrop = (uint64_t)(cropTop + cropBottom) * cropUnitY;
+	if (codedWidth <= horizontalCrop || codedHeight <= verticalCrop) return NO;
+	*width = (NSUInteger)(codedWidth - horizontalCrop);
+	*height = (NSUInteger)(codedHeight - verticalCrop);
+	return YES;
+}
 
 static uint64_t AirPlayMirrorTimestampNanoseconds(uint64_t timestamp) {
 	uint64_t seconds = timestamp >> 32;
@@ -167,14 +344,18 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 	BOOL _stopped;
 	dispatch_source_t _acceptSource;
 	dispatch_queue_t _workerQueue;
+	dispatch_queue_t _decodeQueue;
+	dispatch_semaphore_t _packetBufferAvailable;
+	NSMutableArray<AirPlayMirrorPacketBuffer *> *_freePacketBuffers;
 	NSArray<AirPlayMirrorDecryptCandidate *> *_decryptCandidates;
 	AirPlayMirrorDecryptCandidate *_selectedDecryptCandidate;
 	NSMutableArray<NSNumber *> *_pendingVideoTimestamps;
+	NSMutableArray<NSNumber *> *_pendingVideoArrivalTimes;
 	NSMutableArray<NSData *> *_pendingEncryptedVideoPackets;
 	NSUInteger _calibrationVideoPacketCount;
-	NSUInteger _mirrorPacketCount;
 	NSData *_sequenceParameterSet;
 	NSData *_pictureParameterSet;
+	NSString *_advertisedProfileName;
 	uint64_t _formatTimestamp;
 	BOOL _hasPendingParameterSets;
 	BOOL _didLogFirstMirrorPacket;
@@ -200,6 +381,15 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 	_listenerSocket = -1;
 	_clientSocket = -1;
 	_workerQueue = dispatch_queue_create("com.user.airreceiver9.mirror", DISPATCH_QUEUE_SERIAL);
+	_advertisedProfileName = [AirPlayDisplayProfileName() copy];
+	dispatch_queue_attr_t decodeAttributes = dispatch_queue_attr_make_with_qos_class(
+		DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+	_decodeQueue = dispatch_queue_create("com.user.airreceiver9.mirror.decode", decodeAttributes);
+	_packetBufferAvailable = dispatch_semaphore_create(4);
+	_freePacketBuffers = [NSMutableArray arrayWithCapacity:4];
+	for (NSUInteger index = 0; index < 4; index++) {
+		[_freePacketBuffers addObject:[[AirPlayMirrorPacketBuffer alloc] init]];
+	}
 	NSMutableArray<AirPlayMirrorDecryptCandidate *> *candidates = [NSMutableArray array];
 	BOOL hasECDHSecret = ecdhSecret.length == 32;
 	NSArray<NSNumber *> *hashOptions = @[@YES, @NO];
@@ -217,6 +407,7 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 	}
 	_decryptCandidates = [candidates copy];
 	_pendingVideoTimestamps = [NSMutableArray arrayWithCapacity:3];
+	_pendingVideoArrivalTimes = [NSMutableArray arrayWithCapacity:3];
 	_pendingEncryptedVideoPackets = [NSMutableArray arrayWithCapacity:3];
 	AirReceiverLog(@"Mirror AES-CTR calibration candidates: %@", [_decryptCandidates valueForKey:@"name"]);
 	return self;
@@ -227,6 +418,7 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 		return YES;
 	}
 	AirPlayVideoDiagnosticsReset();
+	AirPlayVideoDiagnosticsSetDisplayProfile(_advertisedProfileName);
 	int listener = socket(AF_INET, SOCK_STREAM, 0);
 	if (listener < 0) {
 		AirPlayMirrorSetError(error, [NSString stringWithFormat:@"mirror socket failed: %s", strerror(errno)], errno);
@@ -307,6 +499,11 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 		}
 		int enabled = 1;
 		setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
+		int receiveBufferSize = 1024 * 1024;
+		if (setsockopt(client, SOL_SOCKET, SO_RCVBUF, &receiveBufferSize,
+					   sizeof(receiveBufferSize)) < 0) {
+			AirReceiverLog(@"Mirror socket could not set 1MB SO_RCVBUF: %s", strerror(errno));
+		}
 		@synchronized (self) {
 			if (_stopped || _clientSocket >= 0) {
 				close(client);
@@ -354,36 +551,55 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 			AirReceiverLog(@"Mirror packet rejected: %u-byte payload exceeds limit", payloadLength);
 			break;
 		}
-		NSMutableData *payload = [NSMutableData dataWithLength:payloadLength];
-		if (payloadLength > 0 &&
-			![self receiveExactly:payload.mutableBytes length:payloadLength fromSocket:socketDescriptor]) {
+		dispatch_semaphore_wait(_packetBufferAvailable, DISPATCH_TIME_FOREVER);
+		AirPlayMirrorPacketBuffer *packetBuffer = nil;
+		@synchronized (self) {
+			packetBuffer = _freePacketBuffers.lastObject;
+			if (packetBuffer) {
+				[_freePacketBuffers removeLastObject];
+			}
+		}
+		if (!packetBuffer) {
+			dispatch_semaphore_signal(_packetBufferAvailable);
+			continue;
+		}
+		[packetBuffer.payload setLength:payloadLength];
+		if (payloadLength > 0 && ![self receiveExactly:packetBuffer.payload.mutableBytes
+														length:payloadLength fromSocket:socketDescriptor]) {
+			@synchronized (self) {
+				[_freePacketBuffers addObject:packetBuffer];
+			}
+			dispatch_semaphore_signal(_packetBufferAvailable);
 			AirReceiverLog(@"Mirror packet body incomplete: received fewer than %u bytes", payloadLength);
 			break;
 		}
-		uint8_t packetType = packetHeader[4];
-		uint64_t rawTimestamp = AirPlayMirrorReadUInt64BE(packetHeader + 8);
-		AirPlayVideoDiagnosticsRecordPacket(packetType);
-		_mirrorPacketCount++;
+		packetBuffer.type = packetHeader[4];
+		packetBuffer.timestamp = AirPlayMirrorReadUInt64BE(packetHeader + 8);
+		packetBuffer.receivedAt = NSProcessInfo.processInfo.systemUptime;
+		AirPlayVideoDiagnosticsRecordPacket(packetBuffer.type);
+		if (packetBuffer.type == 0x00) {
+			AirPlayVideoDiagnosticsRecordVideoInput(payloadLength);
+		}
 		if (!_didLogFirstMirrorPacket) {
 			_didLogFirstMirrorPacket = YES;
 			AirReceiverLog(@"mirror: first packet received (%u-byte payload, type 0x%02x)",
-						   payloadLength, packetType);
+						   payloadLength, packetBuffer.type);
 		}
-		if (_mirrorPacketCount <= 40) {
-			AirReceiverLog(@"mirror packet %lu: type=0x%02x size=%u timestamp=%llu",
-						   (unsigned long)_mirrorPacketCount, packetType, payloadLength,
-						   (unsigned long long)rawTimestamp);
-		}
-		if (packetType == 0x01) {
-			[self processCodecPacket:payload timestamp:rawTimestamp];
-		} else if (packetType == 0x00) {
-			[self processVideoPacket:payload timestamp:rawTimestamp];
-		} else if (packetType == 0x02 || packetType == 0x05) {
-			AirReceiverLog(@"Mirror control/report packet type 0x%02x", packetType);
-		} else {
-			AirReceiverLog(@"Unsupported mirror packet type 0x%02x", packetType);
-		}
+		dispatch_async(_decodeQueue, ^{
+			if (packetBuffer.type == 0x01) {
+				[self processCodecPacket:packetBuffer.payload timestamp:packetBuffer.timestamp];
+			} else if (packetBuffer.type == 0x00) {
+				[self processVideoPacket:packetBuffer.payload timestamp:packetBuffer.timestamp
+								 receivedAt:packetBuffer.receivedAt];
+			}
+			@synchronized (self) {
+				[_freePacketBuffers addObject:packetBuffer];
+			}
+			dispatch_semaphore_signal(_packetBufferAvailable);
+		});
 	}
+
+	dispatch_sync(_decodeQueue, ^{});
 
 	@synchronized (self) {
 		if (_clientSocket == socketDescriptor) {
@@ -429,10 +645,24 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 					   ppsLength, (unsigned long)payload.length);
 		return;
 	}
-	_sequenceParameterSet = [payload subdataWithRange:NSMakeRange(8, spsLength)];
+	NSData *newSPS = [payload subdataWithRange:NSMakeRange(8, spsLength)];
 	_pictureParameterSet = [payload subdataWithRange:NSMakeRange(ppsOffset, ppsLength)];
+	BOOL spsChanged = ![_sequenceParameterSet isEqualToData:newSPS];
+	_sequenceParameterSet = newSPS;
 	_formatTimestamp = timestamp;
 	_hasPendingParameterSets = YES;
+	if (spsChanged) {
+		NSUInteger width = 0, height = 0;
+		uint8_t profile = 0, level = 0;
+		if (AirPlayH264ParseSPS(_sequenceParameterSet, &width, &height, &profile, &level)) {
+			AirPlayVideoDiagnosticsSetFormat(width, height, profile, level);
+			AirReceiverLog(@"SPS changed: actual %lux%lu profile_idc=%u level_idc=%u; advertised profile %@",
+						   (unsigned long)width, (unsigned long)height, profile, level,
+						   _advertisedProfileName);
+		} else {
+			AirReceiverLog(@"ERR | Could not parse changed H.264 SPS (%u bytes)", spsLength);
+		}
+	}
 	AirReceiverLog(@"video codec update: SPS %u bytes and PPS %u bytes (timestamp %llu)",
 				   spsLength, ppsLength, (unsigned long long)timestamp);
 	[[NSNotificationCenter defaultCenter] postNotificationName:AirPlayVideoFormatNotification
@@ -457,7 +687,22 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 	return decrypted;
 }
 
-- (void)processDecryptedVideoPacket:(NSData *)decryptedPayload timestamp:(uint64_t)timestamp {
+- (BOOL)decryptVideoPacketInPlace:(NSMutableData *)payload
+					 withCandidate:(AirPlayMirrorDecryptCandidate *)candidate {
+	size_t moved = 0;
+	CCCryptorStatus status = CCCryptorUpdate(candidate.cryptor, payload.bytes, payload.length,
+										 payload.mutableBytes, payload.length, &moved);
+	if (status != kCCSuccess || moved != payload.length) {
+		AirReceiverLog(@"ERR | Mirror %@ in-place AES-CTR decrypt failed: status %d, output %lu/%lu",
+					   candidate.name, (int)status, (unsigned long)moved,
+					   (unsigned long)payload.length);
+		return NO;
+	}
+	return YES;
+}
+
+- (void)processDecryptedVideoPacket:(NSData *)decryptedPayload timestamp:(uint64_t)timestamp
+							 receivedAt:(NSTimeInterval)receivedAt {
 	if (!AirPlayMirrorIsValidAVCCVideoPacket(decryptedPayload)) {
 		AirPlayVideoDiagnosticsRecordDecode(NO);
 		AirReceiverLog(@"ERR | H.264 NAL packet invalid: %lu bytes, prefix=%@",
@@ -465,7 +710,7 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 					   AirPlayMirrorHexPrefix(decryptedPayload));
 		return;
 	}
-	NSMutableData *decrypted = [decryptedPayload mutableCopy];
+	NSData *decrypted = decryptedPayload;
 	if (_hasPendingParameterSets && timestamp == _formatTimestamp &&
 		_sequenceParameterSet && _pictureParameterSet) {
 		NSMutableData *combined = [NSMutableData data];
@@ -523,7 +768,8 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 														object:self
 													  userInfo:@{
 														  @"data": decrypted,
-														  @"timestamp": @(AirPlayMirrorTimestampNanoseconds(timestamp))
+														  @"timestamp": @(AirPlayMirrorTimestampNanoseconds(timestamp)),
+														  @"receivedAt": @(receivedAt)
 													  }];
 }
 
@@ -555,7 +801,8 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 		id packet = index < selected.pendingPackets.count ? selected.pendingPackets[index] : [NSNull null];
 		if ([packet isKindOfClass:[NSData class]]) {
 			[self processDecryptedVideoPacket:packet
-								   timestamp:_pendingVideoTimestamps[index].unsignedLongLongValue];
+								   timestamp:_pendingVideoTimestamps[index].unsignedLongLongValue
+								 receivedAt:_pendingVideoArrivalTimes[index].doubleValue];
 		} else {
 			AirPlayVideoDiagnosticsRecordDecode(NO);
 		}
@@ -570,10 +817,12 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 		candidate.pendingPackets = [NSMutableArray array];
 	}
 	_pendingVideoTimestamps = [NSMutableArray array];
+	_pendingVideoArrivalTimes = [NSMutableArray array];
 	_pendingEncryptedVideoPackets = [NSMutableArray array];
 }
 
-- (void)processVideoPacket:(NSData *)payload timestamp:(uint64_t)timestamp {
+- (void)processVideoPacket:(NSMutableData *)payload timestamp:(uint64_t)timestamp
+				  receivedAt:(NSTimeInterval)receivedAt {
 	if (payload.length == 0 || _decryptCandidates.count == 0) {
 		AirPlayVideoDiagnosticsRecordDecode(NO);
 		AirReceiverLog(@"ERR | Encrypted video packet rejected: missing payload or AES candidates");
@@ -582,6 +831,7 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 	if (!_selectedDecryptCandidate && _calibrationVideoPacketCount < 3) {
 		_calibrationVideoPacketCount++;
 		[_pendingVideoTimestamps addObject:@(timestamp)];
+		[_pendingVideoArrivalTimes addObject:@(receivedAt)];
 		[_pendingEncryptedVideoPackets addObject:[payload copy]];
 		for (AirPlayMirrorDecryptCandidate *candidate in _decryptCandidates) {
 			NSData *decrypted = [self decryptVideoPacket:payload withCandidate:candidate];
@@ -603,11 +853,10 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 		}
 		return;
 	}
-	NSData *decrypted = [self decryptVideoPacket:payload withCandidate:_selectedDecryptCandidate];
-	if (!decrypted) {
+	if (![self decryptVideoPacketInPlace:payload withCandidate:_selectedDecryptCandidate]) {
 		return;
 	}
-	[self processDecryptedVideoPacket:decrypted timestamp:timestamp];
+	[self processDecryptedVideoPacket:payload timestamp:timestamp receivedAt:receivedAt];
 }
 
 - (void)stop {
