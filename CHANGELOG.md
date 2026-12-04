@@ -1,5 +1,15 @@
 # Changelog
 
+## M8 — Freeze recovery, audio telemetry and complete logs
+
+- Add complete-log Copy and an Important/All overlay selector; promote audio, stats, SPS, IDR and watchdog diagnostics into Important.
+- Parse SPS with an independently tested H.264 syntax parser; log full SPS/PPS hex on parse failure while leaving decode unaffected. Apply new codec parameter sets to the next frame regardless of timestamps.
+- Track per-second IDR count/interval/age, needs-IDR wait, and audio RTP/decode/enqueue/underrun/drop counters. Watchdog flushes/rebuilds format after video input continues but no frame is enqueued for two seconds.
+- Remove indefinite wait-for-IDR recovery. Hide stale P frames with `DoNotDisplay`, retain reference frames while catching up, flush only above 30 queued frames, and resume without waiting for an IDR. Recovery waits have a 1.5-second timeout.
+- Increase AAC/ALAC AudioQueue buffers to 16, prebuffer 120 ms before playback, reuse AES-CBC cryptor and buffers, apply RTSP volume, and log first/no RTP packet evidence.
+- Return 200 with CSeq/keep-alive for unknown GET/POST including `/audioMode`; verify the package and build markers on CI.
+- The device's exact 17-byte SPS hex was not present in the supplied overlay log or repository. Full hex logging is added; test vectors cover Baseline and High@4.1 parsing but are not claimed as captured device bytes.
+
 ## M7 — Low-latency mirror pipeline and telemetry
 
 - Record one-second input/output FPS, video kbps, SPS WxH/profile/level, receive-to-enqueue average/max latency, pending queue, overload drops, main-thread stall and `/feedback` gap in the screen overlay and log.

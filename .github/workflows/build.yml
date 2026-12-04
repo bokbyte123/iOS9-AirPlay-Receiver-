@@ -96,6 +96,9 @@ jobs:
           clang -I. tests/mirror_framing_selftest.c \
             -o "$RUNNER_TEMP/mirror-framing-selftest"
           "$RUNNER_TEMP/mirror-framing-selftest"
+          clang -std=c11 -Wall -Wextra -Werror -I. tests/h264_sps_selftest.c \
+            src/AirPlayH264SPSParser.c -o "$RUNNER_TEMP/h264-sps-selftest"
+          "$RUNNER_TEMP/h264-sps-selftest"
           clang -fobjc-arc -I. -Wno-sign-compare tests/pairing_selftest.m \
             src/AirPlayPairingSession.m lib/crypto/tweetnacl.c -framework Foundation \
             -o "$RUNNER_TEMP/pairing-selftest"
@@ -131,7 +134,7 @@ jobs:
           PY
           test -x "$BINARY"
           strings "$BINARY" | grep -Fx "$BUILD_ID"
-          strings "$BINARY" | grep -F 'M7 | build'
+          strings "$BINARY" | grep -F 'M8 | build'
           strings "$BINARY" | grep -F 'airreceiver.log'
           strings "$BINARY" | grep -F 'airreceiver_key.bin'
           strings "$BINARY" | grep -F 'AirPlay TXT vs /info txtAirPlay'
@@ -160,9 +163,16 @@ jobs:
           strings "$BINARY" | grep -F 'video: first frame displayed'
           strings "$BINARY" | grep -F 'Mirror AES-CTR calibration candidates'
           strings "$BINARY" | grep -F 'Mirror decrypt calibration selected'
-          strings "$BINARY" | grep -F 'M7 stats: in fps='
+          strings "$BINARY" | grep -F 'M8 stats: video in='
           strings "$BINARY" | grep -F 'SPS changed: actual'
-          strings "$BINARY" | grep -F 'drop until IDR'
+          strings "$BINARY" | grep -F 'Could not parse changed H.264 SPS'
+          strings "$BINARY" | grep -F 'WATCHDOG video packets are arriving'
+          strings "$BINARY" | grep -F 'audio: first RTP packet'
+          strings "$BINARY" | grep -F 'audio: no RTP packets from peer'
+          strings "$BINARY" | grep -F 'audio: underrun;'
+          strings "$BINARY" | grep -F 'AudioQueueEnqueueBuffer OSStatus='
+          strings "$BINARY" | grep -F 'AudioQueueSetParameter(volume='
+          strings "$BINARY" | grep -F 'IDR wait cleared'
           strings "$BINARY" | grep -F 'TCP_NODELAY'
           strings "$BINARY" | grep -F 'SO_RCVBUF'
           strings "$BINARY" | grep -F '/info display profile'

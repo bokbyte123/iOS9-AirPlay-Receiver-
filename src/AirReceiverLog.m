@@ -19,6 +19,11 @@ static BOOL AirReceiverLogLineIsImportant(NSString *line) {
 		return YES;
 	}
 	NSArray<NSString *> *markers = @[
+		@"audio",
+		@"stats",
+		@"sps",
+		@"idr",
+		@"watchdog",
 		@"airplay request:",
 		@" response:",
 		@"unsupported rtsp request",
@@ -108,6 +113,26 @@ NSArray<NSString *> *AirReceiverLogRecentLines(NSUInteger limit) {
 	}
 	NSUInteger start = importantLines.count > limit ? importantLines.count - limit : 0;
 	return [importantLines subarrayWithRange:NSMakeRange(start, importantLines.count - start)];
+}
+
+NSArray<NSString *> *AirReceiverLogAllLines(void) {
+	AirReceiverLogSetup();
+	dispatch_sync(AirReceiverLogDiskQueue, ^{
+		AirReceiverLogFlushPending();
+	});
+	NSData *data = [NSData dataWithContentsOfFile:@"/var/mobile/airreceiver.log"];
+	NSString *contents = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+	if (contents) {
+		NSMutableArray<NSString *> *lines = [[contents componentsSeparatedByCharactersInSet:
+			[NSCharacterSet newlineCharacterSet]] mutableCopy];
+		while (lines.count && [lines.lastObject length] == 0) {
+			[lines removeLastObject];
+		}
+		return lines;
+	}
+	@synchronized (AirReceiverLogLock()) {
+		return [AirReceiverLogRing copy];
+	}
 }
 
 BOOL AirReceiverLogClear(NSError **error) {

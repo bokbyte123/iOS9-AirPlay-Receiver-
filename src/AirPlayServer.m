@@ -899,6 +899,22 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 			} else if (AirPlayStringsEqual(method, "GET_PARAMETER") ||
 					   AirPlayStringsEqual(method, "SET_PARAMETER") ||
 					   AirPlayStringsEqual(method, "FLUSH")) {
+				if (AirPlayStringsEqual(method, "SET_PARAMETER") && audioReceiver && contentLength > 0) {
+					NSString *parameters = [[NSString alloc] initWithBytes:buffer + headerEnd
+						length:contentLength encoding:NSUTF8StringEncoding];
+					NSRange volumeRange = parameters
+						? [parameters.lowercaseString rangeOfString:@"volume:"]
+						: NSMakeRange(NSNotFound, 0);
+					if (parameters && volumeRange.location != NSNotFound) {
+						NSString *value = [parameters substringFromIndex:NSMaxRange(volumeRange)];
+						NSScanner *scanner = [NSScanner scannerWithString:value];
+						double volume = 0;
+						if ([scanner scanDouble:&volume]) {
+							[audioReceiver setVolumeDecibels:(float)volume];
+							AirReceiverLog(@"audio: SET_PARAMETER volume %.3f dB", volume);
+						}
+					}
+				}
 				AirReceiverLog(@"%@ success: %lu-byte body accepted",
 							   [NSString stringWithUTF8String:method], (unsigned long)contentLength);
 				[self sendStatus:200 reason:@"OK" protocol:responseProtocol cseq:cseq
@@ -915,6 +931,13 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 							   path, (unsigned long)contentLength);
 				[self sendStatus:200 reason:@"OK" protocol:responseProtocol cseq:cseq
 					extraHeader:nil contentType:nil body:nil keepAlive:keepAlive logHex:NO
+					toSocket:clientSocket];
+			} else if (AirPlayStringsEqual(method, "POST") || AirPlayStringsEqual(method, "GET")) {
+				AirReceiverLog(@"Unhandled RTSP %s %s accepted with 200 OK",
+					method, path);
+				keepAlive = YES;
+				[self sendStatus:200 reason:@"OK" protocol:responseProtocol cseq:cseq
+					extraHeader:nil contentType:nil body:nil keepAlive:YES logHex:NO
 					toSocket:clientSocket];
 			} else {
 				AirReceiverLog(@"Unsupported RTSP request: method=%s path=%s", method, path);

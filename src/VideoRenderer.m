@@ -20,12 +20,18 @@ NSString * const AirPlayVideoStatsNotification = @"com.user.airreceiver9.video.s
 @property (nonatomic, assign) BOOL waitingForMediaReady;
 @property (nonatomic, assign) BOOL needsIDR;
 @property (nonatomic, assign) BOOL layerWasFailed;
-@property (nonatomic, assign) NSTimeInterval dropStartTime;
+@property (nonatomic, assign) NSTimeInterval idrWaitDeadline;
+@property (nonatomic, assign) NSTimeInterval idrWaitStartedAt;
+@property (nonatomic, assign) NSTimeInterval lastWatchdogRecoveryAt;
+@property (nonatomic, strong) dispatch_source_t watchdogTimer;
 - (void)enqueueReadyFrames;
 - (void)requestMediaWhenReady;
-- (void)discardStaleFramesUntilIDR;
+- (void)flushBacklogKeepingNewestFrame;
 - (void)handleLayerFailure;
+- (void)beginIDRWaitForReason:(NSString *)reason;
+- (void)clearIDRWaitWithReason:(NSString *)reason;
 - (void)markNeedsIDRAfterDrop:(NSUInteger)count reason:(NSString *)reason;
+- (void)watchdogTick;
 @end
 
 @interface VideoRendererFrame : NSObject
@@ -80,8 +86,15 @@ static BOOL VideoRendererDataContainsIDR(NSData *data) {
 		dispatch_queue_attr_t attributes = dispatch_queue_attr_make_with_qos_class(
 			DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
 		_enqueueQueue = dispatch_queue_create("com.user.airreceiver9.video.enqueue", attributes);
-		_pendingFrames = [NSMutableArray arrayWithCapacity:3];
+		_pendingFrames = [NSMutableArray arrayWithCapacity:30];
 		_needsIDR = YES;
+		[self beginIDRWaitForReason:@"initial format setup"];
+		_watchdogTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _enqueueQueue);
+		dispatch_source_set_timer(_watchdogTimer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
+			NSEC_PER_SEC, 100 * NSEC_PER_MSEC);
+		__weak VideoRenderer *weakSelf = self;
+		dispatch_source_set_event_handler(_watchdogTimer, ^{ [weakSelf watchdogTick]; });
+		dispatch_resume(_watchdogTimer);
 	}
 	return self;
 }
@@ -110,6 +123,8 @@ static BOOL VideoRendererDataContainsIDR(NSData *data) {
 			AirReceiverLog(@"ERR | H.264 format creation failed: OSStatus=%d", (int)status);
 			return;
 		}
+		BOOL formatChanged = ![self.latestSPS isEqualToData:spsCopy] ||
+			![self.latestPPS isEqualToData:ppsCopy];
 		if (self->_formatDescription) {
 			CFRelease(self->_formatDescription);
 		}
@@ -117,6 +132,14 @@ static BOOL VideoRendererDataContainsIDR(NSData *data) {
 		self.latestSPS = spsCopy;
 		self.latestPPS = ppsCopy;
 		self.layerWasFailed = NO;
+		if (formatChanged) {
+			if (self.pendingFrames.count) {
+				AirPlayVideoDiagnosticsRecordDrop(self.pendingFrames.count);
+				[self.pendingFrames removeAllObjects];
+				AirPlayVideoDiagnosticsSetQueueDepth(0);
+			}
+			[self beginIDRWaitForReason:@"H.264 format changed"];
+		}
 		AirReceiverLog(@"H.264 format ready: SPS %lu bytes, PPS %lu bytes",
 					   (unsigned long)spsCopy.length, (unsigned long)ppsCopy.length);
 		[self requestMediaWhenReady];
@@ -133,17 +156,11 @@ static BOOL VideoRendererDataContainsIDR(NSData *data) {
 			AirReceiverLog(@"Video frame dropped: H.264 format is not ready");
 			return;
 		}
-		if (self.needsIDR && !isIDR) {
-			AirPlayVideoDiagnosticsRecordDrop(1);
-			AirPlayVideoDiagnosticsSetQueueDepth(self.pendingFrames.count);
-			return;
-		}
-		if (isIDR && self.needsIDR) {
-			NSTimeInterval recovery = self.dropStartTime > 0
-				? NSProcessInfo.processInfo.systemUptime - self.dropStartTime : 0;
-			AirReceiverLog(@"Video recovered at IDR after %.3f s", recovery);
-			self.needsIDR = NO;
-			self.dropStartTime = 0;
+		NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+		if (self.needsIDR && isIDR) {
+			[self clearIDRWaitWithReason:@"IDR received"];
+		} else if (self.needsIDR && now >= self.idrWaitDeadline) {
+			[self clearIDRWaitWithReason:@"1.5-second timeout; continuing current frame"];
 		}
 		VideoRendererFrame *frame = [[VideoRendererFrame alloc] init];
 		frame.data = sampleData;
@@ -151,34 +168,24 @@ static BOOL VideoRendererDataContainsIDR(NSData *data) {
 		frame.receivedAt = receivedAt;
 		frame.isIDR = isIDR;
 		[self.pendingFrames addObject:frame];
-		if (self.pendingFrames.count > 3) {
-			[self discardStaleFramesUntilIDR];
+		if (self.pendingFrames.count > 30) {
+			[self flushBacklogKeepingNewestFrame];
 		}
 		AirPlayVideoDiagnosticsSetQueueDepth(self.pendingFrames.count);
 		[self requestMediaWhenReady];
 	});
 }
 
-- (void)discardStaleFramesUntilIDR {
-	NSInteger newestIDR = -1;
-	for (NSUInteger index = 0; index < self.pendingFrames.count; index++) {
-		if (((VideoRendererFrame *)self.pendingFrames[index]).isIDR) {
-			newestIDR = (NSInteger)index;
-		}
-	}
-	NSUInteger dropped = self.pendingFrames.count;
-	if (newestIDR >= 0 && self.pendingFrames.count - (NSUInteger)newestIDR <= 3) {
-		[self.pendingFrames removeObjectsInRange:NSMakeRange(0, (NSUInteger)newestIDR)];
-		dropped = (NSUInteger)newestIDR;
-		self.needsIDR = NO;
-	} else {
-		[self.pendingFrames removeAllObjects];
-		self.needsIDR = YES;
-		self.dropStartTime = NSProcessInfo.processInfo.systemUptime;
-	}
+- (void)flushBacklogKeepingNewestFrame {
+	NSUInteger dropped = self.pendingFrames.count > 0 ? self.pendingFrames.count - 1 : 0;
+	VideoRendererFrame *newest = self.pendingFrames.lastObject;
+	[self.displayLayer flushAndRemoveImage];
+	[self.pendingFrames removeAllObjects];
+	if (newest) [self.pendingFrames addObject:newest];
 	if (dropped) {
 		AirPlayVideoDiagnosticsRecordDrop(dropped);
-		AirReceiverLog(@"drop until IDR: discarded %lu queued frames", (unsigned long)dropped);
+		AirReceiverLog(@"Video backlog exceeded 30 frames; flushed layer and dropped %lu stale frames without waiting for IDR",
+			(unsigned long)dropped);
 	}
 	AirPlayVideoDiagnosticsSetQueueDepth(self.pendingFrames.count);
 }
@@ -200,7 +207,13 @@ static BOOL VideoRendererDataContainsIDR(NSData *data) {
 		VideoRendererFrame *frame = self.pendingFrames.firstObject;
 		[self.pendingFrames removeObjectAtIndex:0];
 		AirPlayVideoDiagnosticsSetQueueDepth(self.pendingFrames.count);
-		[self enqueueFrame:frame];
+		if (self.needsIDR && NSProcessInfo.processInfo.systemUptime >= self.idrWaitDeadline) {
+			[self clearIDRWaitWithReason:@"1.5-second timeout; continuing queued frames"];
+		}
+		BOOL waitingForIDR = self.needsIDR && !frame.isIDR &&
+			NSProcessInfo.processInfo.systemUptime < self.idrWaitDeadline;
+		BOOL oldPFrame = !frame.isIDR && self.pendingFrames.count > 0;
+		[self enqueueFrame:frame doNotDisplay:(waitingForIDR || oldPFrame)];
 	}
 	if (self.pendingFrames.count == 0) {
 		[self.displayLayer stopRequestingMediaData];
@@ -208,7 +221,7 @@ static BOOL VideoRendererDataContainsIDR(NSData *data) {
 	}
 }
 
-- (void)enqueueFrame:(VideoRendererFrame *)frame {
+- (void)enqueueFrame:(VideoRendererFrame *)frame doNotDisplay:(BOOL)doNotDisplay {
 	NSData *sampleData = frame.data;
 	CMBlockBufferRef blockBuffer = NULL;
 	OSStatus status = CMBlockBufferCreateWithMemoryBlock(
@@ -263,6 +276,9 @@ static BOOL VideoRendererDataContainsIDR(NSData *data) {
 			CFDictionarySetValue(attachment, kCMSampleAttachmentKey_NotSync, kCFBooleanTrue);
 			CFDictionarySetValue(attachment, kCMSampleAttachmentKey_DependsOnOthers, kCFBooleanTrue);
 		}
+		if (doNotDisplay && !frame.isIDR) {
+			CFDictionarySetValue(attachment, kCMSampleAttachmentKey_DoNotDisplay, kCFBooleanTrue);
+		}
 	}
 	if (self.displayLayer.status == AVQueuedSampleBufferRenderingStatusFailed) {
 		[self handleLayerFailure];
@@ -315,12 +331,11 @@ static BOOL VideoRendererDataContainsIDR(NSData *data) {
 				   layerError.description ?: @"(no NSError)",
 				   layerError.userInfo ?: @{});
 	[self.displayLayer flushAndRemoveImage];
-	AirReceiverLog(@"drop until IDR: layer failed; waiting for a clean reference chain");
+	AirReceiverLog(@"WATCHDOG layer failed; flushing display and rebuilding latest format");
 	AirPlayVideoDiagnosticsRecordDrop(self.pendingFrames.count);
 	[self.pendingFrames removeAllObjects];
 	AirPlayVideoDiagnosticsSetQueueDepth(0);
-	self.needsIDR = YES;
-	self.dropStartTime = NSProcessInfo.processInfo.systemUptime;
+	[self beginIDRWaitForReason:@"layer failure"];
 	if (self.latestSPS.length && self.latestPPS.length) {
 		const uint8_t *parameterSets[] = { self.latestSPS.bytes, self.latestPPS.bytes };
 		size_t parameterSetSizes[] = { self.latestSPS.length, self.latestPPS.length };
@@ -335,13 +350,63 @@ static BOOL VideoRendererDataContainsIDR(NSData *data) {
 	}
 }
 
+- (void)beginIDRWaitForReason:(NSString *)reason {
+	self.needsIDR = YES;
+	self.idrWaitStartedAt = NSProcessInfo.processInfo.systemUptime;
+	self.idrWaitDeadline = self.idrWaitStartedAt + 1.5;
+	AirPlayVideoDiagnosticsSetIDRWait(YES, self.idrWaitStartedAt);
+	AirReceiverLog(@"Video needs IDR after %@; timeout in 1.5s", reason);
+}
+
+- (void)clearIDRWaitWithReason:(NSString *)reason {
+	if (!self.needsIDR) return;
+	double elapsed = MAX(0, NSProcessInfo.processInfo.systemUptime - self.idrWaitStartedAt);
+	self.needsIDR = NO;
+	self.idrWaitDeadline = 0;
+	self.idrWaitStartedAt = 0;
+	AirPlayVideoDiagnosticsSetIDRWait(NO, 0);
+	AirReceiverLog(@"IDR wait cleared (%@); waited %.3fs", reason, elapsed);
+}
+
+- (void)watchdogTick {
+	NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+	if (self.needsIDR && now >= self.idrWaitDeadline) {
+		[self clearIDRWaitWithReason:@"1.5-second watchdog timeout; continuing current frames"];
+	}
+	NSDictionary *state = AirPlayVideoDiagnosticsWatchdogSnapshot();
+	NSTimeInterval lastPacket = [state[@"lastPacketAt"] doubleValue];
+	NSTimeInterval firstPacket = [state[@"firstPacketAt"] doubleValue];
+	NSTimeInterval lastEnqueued = [state[@"lastEnqueuedAt"] doubleValue];
+	BOOL packetsAreArriving = lastPacket > 0 && now - lastPacket < 2.0;
+	BOOL noRecentFrame = lastEnqueued == 0 ? firstPacket > 0 && now - firstPacket >= 2.0
+		: now - lastEnqueued >= 2.0;
+	if (!packetsAreArriving || !noRecentFrame || now - self.lastWatchdogRecoveryAt < 2.0) return;
+	self.lastWatchdogRecoveryAt = now;
+	AirReceiverLog(@"WATCHDOG video packets are arriving but no frame was enqueued for %.2fs; flushing and rebuilding format",
+		lastEnqueued > 0 ? now - lastEnqueued : now - firstPacket);
+	[self.displayLayer flushAndRemoveImage];
+	self.layerWasFailed = NO;
+	[self beginIDRWaitForReason:@"video watchdog"];
+	if (self.latestSPS.length && self.latestPPS.length) {
+		const uint8_t *parameterSets[] = { self.latestSPS.bytes, self.latestPPS.bytes };
+		size_t parameterSetSizes[] = { self.latestSPS.length, self.latestPPS.length };
+		CMVideoFormatDescriptionRef description = NULL;
+		OSStatus status = CMVideoFormatDescriptionCreateFromH264ParameterSets(
+			kCFAllocatorDefault, 2, parameterSets, parameterSetSizes, 4, &description);
+		AirReceiverLog(@"WATCHDOG format recreation OSStatus=%d", (int)status);
+		if (status == noErr && description) {
+			if (self->_formatDescription) CFRelease(self->_formatDescription);
+			self->_formatDescription = description;
+		}
+	}
+	[self requestMediaWhenReady];
+}
+
 - (void)markNeedsIDRAfterDrop:(NSUInteger)count reason:(NSString *)reason {
 	AirPlayVideoDiagnosticsRecordDrop(count + self.pendingFrames.count);
 	[self.pendingFrames removeAllObjects];
 	AirPlayVideoDiagnosticsSetQueueDepth(0);
-	self.needsIDR = YES;
-	self.dropStartTime = NSProcessInfo.processInfo.systemUptime;
-	AirReceiverLog(@"drop until IDR: %@; waiting for a clean reference chain", reason);
+	[self beginIDRWaitForReason:reason];
 }
 
 - (void)reset {
@@ -357,7 +422,8 @@ static BOOL VideoRendererDataContainsIDR(NSData *data) {
 		}
 		self.latestSPS = nil;
 		self.latestPPS = nil;
-		self.needsIDR = YES;
+		self.needsIDR = NO;
+		[self beginIDRWaitForReason:@"stream reset"];
 		self.layerWasFailed = NO;
 		self->_didLogFirstFrameDisplayed = NO;
 		self->_didPostFirstEnqueued = NO;
@@ -373,6 +439,10 @@ static BOOL VideoRendererDataContainsIDR(NSData *data) {
 }
 
 - (void)dealloc {
+	if (_watchdogTimer) {
+		dispatch_source_cancel(_watchdogTimer);
+		_watchdogTimer = nil;
+	}
 	if (_formatDescription) {
 		CFRelease(_formatDescription);
 	}

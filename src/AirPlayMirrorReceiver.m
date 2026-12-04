@@ -3,6 +3,7 @@
 #import "AirReceiverLog.h"
 #import "AirPlayVideoDiagnostics.h"
 #import "AirPlayDisplayProfile.h"
+#import "AirPlayH264SPSParser.h"
 #import "VideoRenderer.h"
 #import <CommonCrypto/CommonCryptor.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -326,6 +327,15 @@ static NSString *AirPlayMirrorHexPrefix(NSData *data) {
 	return hex;
 }
 
+static NSString *AirPlayMirrorHex(NSData *data) {
+	const uint8_t *bytes = data.bytes;
+	NSMutableString *hex = [NSMutableString stringWithCapacity:data.length * 3];
+	for (NSUInteger index = 0; index < data.length; index++) {
+		[hex appendFormat:@"%02X%@", bytes[index], index + 1 == data.length ? @"" : @" "];
+	}
+	return hex;
+}
+
 static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) {
 	if (error) {
 		*error = [NSError errorWithDomain:@"com.user.airreceiver9.mirror"
@@ -356,7 +366,6 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 	NSData *_sequenceParameterSet;
 	NSData *_pictureParameterSet;
 	NSString *_advertisedProfileName;
-	uint64_t _formatTimestamp;
 	BOOL _hasPendingParameterSets;
 	BOOL _didLogFirstMirrorPacket;
 }
@@ -649,18 +658,31 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 	_pictureParameterSet = [payload subdataWithRange:NSMakeRange(ppsOffset, ppsLength)];
 	BOOL spsChanged = ![_sequenceParameterSet isEqualToData:newSPS];
 	_sequenceParameterSet = newSPS;
-	_formatTimestamp = timestamp;
 	_hasPendingParameterSets = YES;
 	if (spsChanged) {
 		NSUInteger width = 0, height = 0;
 		uint8_t profile = 0, level = 0;
-		if (AirPlayH264ParseSPS(_sequenceParameterSet, &width, &height, &profile, &level)) {
+		BOOL parsed = AirPlayH264SPSParse(_sequenceParameterSet.bytes, _sequenceParameterSet.length,
+			&width, &height, &profile, &level);
+		NSUInteger legacyWidth = 0, legacyHeight = 0;
+		uint8_t legacyProfile = 0, legacyLevel = 0;
+		BOOL legacyParsed = AirPlayH264ParseSPS(_sequenceParameterSet, &legacyWidth,
+			&legacyHeight, &legacyProfile, &legacyLevel);
+		if (parsed) {
 			AirPlayVideoDiagnosticsSetFormat(width, height, profile, level);
 			AirReceiverLog(@"SPS changed: actual %lux%lu profile_idc=%u level_idc=%u; advertised profile %@",
 						   (unsigned long)width, (unsigned long)height, profile, level,
 						   _advertisedProfileName);
 		} else {
-			AirReceiverLog(@"ERR | Could not parse changed H.264 SPS (%u bytes)", spsLength);
+			AirReceiverLog(@"ERR | Could not parse changed H.264 SPS (%u bytes); SPS=%@ PPS=%@",
+				spsLength, AirPlayMirrorHex(_sequenceParameterSet), AirPlayMirrorHex(_pictureParameterSet));
+		}
+		if (parsed != legacyParsed || (parsed && (width != legacyWidth || height != legacyHeight ||
+			profile != legacyProfile || level != legacyLevel))) {
+			AirReceiverLog(@"SPS parser differential: production=%@ %lux%lu p%u/l%u legacy=%@ %lux%lu p%u/l%u",
+				parsed ? @"ok" : @"fail", (unsigned long)width, (unsigned long)height, profile, level,
+				legacyParsed ? @"ok" : @"fail", (unsigned long)legacyWidth,
+				(unsigned long)legacyHeight, legacyProfile, legacyLevel);
 		}
 	}
 	AirReceiverLog(@"video codec update: SPS %u bytes and PPS %u bytes (timestamp %llu)",
@@ -711,8 +733,7 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 		return;
 	}
 	NSData *decrypted = decryptedPayload;
-	if (_hasPendingParameterSets && timestamp == _formatTimestamp &&
-		_sequenceParameterSet && _pictureParameterSet) {
+	if (_hasPendingParameterSets && _sequenceParameterSet && _pictureParameterSet) {
 		NSMutableData *combined = [NSMutableData data];
 		uint32_t spsLength = htonl((uint32_t)_sequenceParameterSet.length);
 		uint32_t ppsLength = htonl((uint32_t)_pictureParameterSet.length);
@@ -723,15 +744,12 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 		[combined appendData:decrypted];
 		decrypted = combined;
 		_hasPendingParameterSets = NO;
-	} else if (_hasPendingParameterSets && timestamp != _formatTimestamp) {
-		AirReceiverLog(@"ERR | SPS/PPS timestamp %llu did not match video packet %llu; not prepending",
-					   (unsigned long long)_formatTimestamp, (unsigned long long)timestamp);
-		_hasPendingParameterSets = NO;
 	}
 
 	const uint8_t *bytes = decrypted.bytes;
 	size_t offset = 0;
 	NSUInteger nalCount = 0;
+	BOOL containsIDR = NO;
 	BOOL valid = YES;
 	while (offset < decrypted.length) {
 		if (decrypted.length - offset < 4) {
@@ -750,6 +768,7 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 			valid = NO;
 			break;
 		}
+		if (nalType == 5) containsIDR = YES;
 		offset += nalLength;
 		nalCount++;
 	}
@@ -761,6 +780,7 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 		return;
 	}
 	AirPlayVideoDiagnosticsRecordDecode(YES);
+	if (containsIDR) AirPlayVideoDiagnosticsRecordIDR();
 	(void)bytes;
 	(void)offset;
 	(void)nalCount;

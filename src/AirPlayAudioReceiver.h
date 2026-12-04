@@ -9,6 +9,7 @@
 - (instancetype)initWithAESKey:(NSData *)key initializationVector:(NSData *)iv
 						 codec:(uint8_t)codec;
 - (BOOL)start:(NSError **)error;
+- (void)setVolumeDecibels:(float)volume;
 - (void)stop;
 
 @end
