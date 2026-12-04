@@ -1,5 +1,6 @@
 #import "AirPlayAudioReceiver.h"
 #import "AirReceiverLog.h"
+#import "AirPlayVideoDiagnostics.h"
 #import <AVFoundation/AVFoundation.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <CommonCrypto/CommonCryptor.h>
@@ -570,7 +571,7 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 		_queuedAudioBufferCount++;
 		_queuedAudioBytes += outputLength;
 	}
-	status = AudioQueueEnqueueBuffer(_audioQueue, queueBuffer, 0, NULL);
+	OSStatus status = AudioQueueEnqueueBuffer(_audioQueue, queueBuffer, 0, NULL);
 	AirReceiverLog(@"AudioQueueEnqueueBuffer OSStatus=%d", (int)status);
 	if (status != noErr) {
 		AirReceiverLog(@"ERR | AudioQueueEnqueueBuffer failed: %d", (int)status);
