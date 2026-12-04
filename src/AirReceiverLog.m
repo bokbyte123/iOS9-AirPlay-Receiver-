@@ -7,7 +7,7 @@ NSString * const AirReceiverLogDidWriteNotification = @"AirReceiverLogDidWriteNo
 
 static BOOL AirReceiverLogLineIsImportant(NSString *line) {
 	NSString *lowercaseLine = line.lowercaseString;
-	if ([lowercaseLine containsString:@" err | "]) {
+	if ([lowercaseLine containsString:@"err |"] || [lowercaseLine hasPrefix:@"err|"]) {
 		return YES;
 	}
 	NSArray<NSString *> *markers = @[

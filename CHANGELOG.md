@@ -66,7 +66,7 @@
 
 ## M4 — SETUP/RECORD và H.264 video path
 
-- Đọc SETUP binary plist, xác thực ekey/eiv, giải mã FairPlay key, áp dụng hash SHA-256 với legacy X25519 secret khi Pair-Verify đã hoàn tất, rồi trả port trong plist.
+- Đọc SETUP binary plist, xác thực ekey/eiv, giải mã FairPlay key, áp dụng SHA-512 trên `aeskey[16] || ecdh_secret[32]` khi Pair-Verify đã hoàn tất, rồi trả port trong plist. M6 sửa ghi chú SHA-256 ban đầu sau khi đối chiếu `sha_init()` của UxPlay.
 - Mở TCP mirror listener, nhận packet 128-byte header + payload theo framing UxPlay (payload size little-endian, NTP timestamp big-endian), dẫn xuất AES-CTR key/IV từ `streamConnectionID`, giới hạn kích thước, log packet/NAL và parse SPS/PPS.
 - Tạo `CMVideoFormatDescription`/`CMSampleBuffer` từ SPS/PPS và AVCC NAL units; hiển thị bằng `AVSampleBufferDisplayLayer` AspectFit, xử lý thay đổi format, disconnect/reconnect và TEARDOWN.
 - Thêm UDP timing port và NTP probes; offset chưa được tính từ phản hồi, sample dùng DisplayImmediately.

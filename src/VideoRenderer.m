@@ -50,6 +50,7 @@ static BOOL VideoRendererDataContainsIDR(NSData *data) {
 	self = [super initWithFrame:frame];
 	if (self) {
 		self.backgroundColor = [UIColor blackColor];
+		self.layer.zPosition = 10.0;
 		_displayLayer = [[AVSampleBufferDisplayLayer alloc] init];
 		_displayLayer.videoGravity = AVLayerVideoGravityResizeAspect;
 		_displayLayer.backgroundColor = [UIColor blackColor].CGColor;

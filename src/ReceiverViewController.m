@@ -65,6 +65,7 @@
 	self.videoStatsLabel.font = [UIFont fontWithName:@"Menlo" size:10.0] ?: [UIFont systemFontOfSize:10.0];
 	self.videoStatsLabel.text = @"pkts 0 | dec 0 | enq 0 | layer -1";
 	self.videoStatsLabel.hidden = YES;
+	self.videoStatsLabel.layer.zPosition = 11.0;
 	[self.view addSubview:self.videoStatsLabel];
 
 	[[NSNotificationCenter defaultCenter] addObserver:self
@@ -251,6 +252,7 @@
 	UIView *overlay = [[UIView alloc] initWithFrame:self.view.bounds];
 	overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 	overlay.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.94];
+	overlay.layer.zPosition = 12.0;
 
 	UILabel *title = [[UILabel alloc] initWithFrame:CGRectZero];
 	title.text = @"AirReceiver9 — log gần nhất";
