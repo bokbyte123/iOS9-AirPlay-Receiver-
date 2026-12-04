@@ -660,7 +660,7 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 	_sequenceParameterSet = newSPS;
 	_hasPendingParameterSets = YES;
 	if (spsChanged) {
-		NSUInteger width = 0, height = 0;
+		size_t width = 0, height = 0;
 		uint8_t profile = 0, level = 0;
 		BOOL parsed = AirPlayH264SPSParse(_sequenceParameterSet.bytes, _sequenceParameterSet.length,
 			&width, &height, &profile, &level);
