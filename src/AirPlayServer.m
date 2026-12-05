@@ -904,10 +904,8 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 				if (AirPlayStringsEqual(method, "SET_PARAMETER") && audioReceiver && contentLength > 0) {
 					NSString *parameters = [[NSString alloc] initWithBytes:buffer + headerEnd
 						length:contentLength encoding:NSUTF8StringEncoding];
-					NSRange volumeRange = parameters
-						? [parameters.lowercaseString rangeOfString:@"volume:"]
-						: NSMakeRange(NSNotFound, 0);
-					if (parameters && volumeRange.location != NSNotFound) {
+					NSRange volumeRange = [parameters.lowercaseString rangeOfString:@"volume:"];
+					if (volumeRange.location != NSNotFound) {
 						NSString *value = [parameters substringFromIndex:NSMaxRange(volumeRange)];
 						NSScanner *scanner = [NSScanner scannerWithString:value];
 						double volume = 0;

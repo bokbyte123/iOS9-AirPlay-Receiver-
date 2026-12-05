@@ -366,6 +366,7 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 	NSData *_sequenceParameterSet;
 	NSData *_pictureParameterSet;
 	NSString *_advertisedProfileName;
+	uint64_t _formatTimestamp;
 	BOOL _hasPendingParameterSets;
 	BOOL _didLogFirstMirrorPacket;
 }
@@ -658,9 +659,10 @@ static void AirPlayMirrorSetError(NSError **error, NSString *message, int code) 
 	_pictureParameterSet = [payload subdataWithRange:NSMakeRange(ppsOffset, ppsLength)];
 	BOOL spsChanged = ![_sequenceParameterSet isEqualToData:newSPS];
 	_sequenceParameterSet = newSPS;
+	_formatTimestamp = timestamp;
 	_hasPendingParameterSets = YES;
 	if (spsChanged) {
-		size_t width = 0, height = 0;
+		NSUInteger width = 0, height = 0;
 		uint8_t profile = 0, level = 0;
 		BOOL parsed = AirPlayH264SPSParse(_sequenceParameterSet.bytes, _sequenceParameterSet.length,
 			&width, &height, &profile, &level);

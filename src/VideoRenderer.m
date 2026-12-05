@@ -176,7 +176,7 @@ static BOOL VideoRendererDataContainsIDR(NSData *data) {
 	});
 }
 
-- (void)flushBacklogKeepingNewestFrame {
+	- (void)flushBacklogKeepingNewestFrame {
 	NSUInteger dropped = self.pendingFrames.count > 0 ? self.pendingFrames.count - 1 : 0;
 	VideoRendererFrame *newest = self.pendingFrames.lastObject;
 	[self.displayLayer flushAndRemoveImage];
@@ -370,9 +370,6 @@ static BOOL VideoRendererDataContainsIDR(NSData *data) {
 
 - (void)watchdogTick {
 	NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-	if (self.needsIDR && now >= self.idrWaitDeadline) {
-		[self clearIDRWaitWithReason:@"1.5-second watchdog timeout; continuing current frames"];
-	}
 	NSDictionary *state = AirPlayVideoDiagnosticsWatchdogSnapshot();
 	NSTimeInterval lastPacket = [state[@"lastPacketAt"] doubleValue];
 	NSTimeInterval firstPacket = [state[@"firstPacketAt"] doubleValue];

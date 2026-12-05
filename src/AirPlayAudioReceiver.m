@@ -27,7 +27,13 @@ static const uint8_t AirPlayALACMagicCookie[] = {
 	0x00, 0x00, 0xac, 0x44
 };
 static const uint8_t AirPlayAACELDMagicCookie[] = { 0xf8, 0xe8, 0x50, 0x00 };
+static const uint8_t AirPlayAACELDESDSCookie[] = {
+	0x03, 0x1b, 0x00, 0x01, 0x00, 0x04, 0x13, 0x40, 0x15,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x05, 0x04, 0xf8, 0xe8, 0x50, 0x00, 0x06, 0x01, 0x02
+};
 static const uint8_t AirPlayAACNoDataMarker[] = { 0x00, 0x68, 0x34, 0x00 };
+static const OSStatus kAirPlayNoMoreData = (OSStatus)0x6e6d6474;
 static void *AirPlayAudioQueueKey = &AirPlayAudioQueueKey;
 
 typedef struct {
@@ -62,7 +68,7 @@ static OSStatus AirPlayAudioInputProc(AudioConverterRef converter, UInt32 *packe
 	AirPlayAudioPacketContext *context = (AirPlayAudioPacketContext *)userData;
 	if (context->delivered) {
 		*packetCount = 0;
-		return noErr;
+		return kAirPlayNoMoreData;
 	}
 	inputData->mNumberBuffers = 1;
 	inputData->mBuffers[0].mNumberChannels = 2;
@@ -83,9 +89,14 @@ static OSStatus AirPlayAudioInputProc(AudioConverterRef converter, UInt32 *packe
 @property (nonatomic, assign, readwrite) uint16_t dataPort;
 @property (nonatomic, assign, readwrite) uint16_t controlPort;
 - (BOOL)createAudioCryptor:(NSError **)error;
+- (BOOL)createConverterForAACELDVariant:(NSUInteger)variant error:(NSError **)error;
 - (BOOL)decryptAudioPayload:(const uint8_t *)input length:(size_t)length
 					 output:(uint8_t *)output outputLength:(size_t *)outputLength;
 - (void)convertAndQueueAudioBytes:(const uint8_t *)compressedData length:(size_t)compressedLength;
+- (void)recordAudioDrop;
+- (void)recordAudioUnderrun;
+- (void)logAudioStatistics;
+- (void)tryNextAACELDConverterVariant;
 - (void)enqueuePCMChunk:(const uint8_t *)pcmBytes length:(UInt32)outputLength;
 - (void)audioBufferCompleted:(AudioQueueBufferRef)buffer;
 @end
@@ -117,6 +128,7 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 	uint8_t *_pcmAccumulator;
 	UInt32 _pcmAccumulatorLength;
 	dispatch_source_t _noPacketTimer;
+	dispatch_source_t _statsTimer;
 	UInt64 _queuedAudioBytes;
 	NSUInteger _queuedAudioBufferCount;
 	BOOL _audioQueueStarted;
@@ -125,6 +137,14 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 	NSUInteger _recentAACRTimestampCount;
 	NSUInteger _recentAACRTimestampIndex;
 	uint64_t _audioPacketCount;
+	uint64_t _audioDecodedCount;
+	uint64_t _audioPCMFrameCount;
+	uint64_t _audioEnqueuedCount;
+	uint64_t _audioUnderrunCount;
+	uint64_t _audioDropCount;
+	NSUInteger _converterCallCount;
+	NSUInteger _aacFramesWithoutPCM;
+	NSUInteger _converterVariant;
 	BOOL _stopped;
 }
 
@@ -148,10 +168,15 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 }
 
 - (BOOL)createConverter:(NSError **)error {
+	return [self createConverterForAACELDVariant:0 error:error];
+}
+
+- (BOOL)createConverterForAACELDVariant:(NSUInteger)variant error:(NSError **)error {
 	AudioStreamBasicDescription inputFormat;
 	memset(&inputFormat, 0, sizeof(inputFormat));
 	inputFormat.mSampleRate = 44100.0;
 	inputFormat.mFormatID = _codec == 2 ? kAudioFormatAppleLossless : kAudioFormatMPEG4AAC_ELD;
+	inputFormat.mFormatFlags = (_codec == 8 && variant == 2) ? 39 : 0;
 	inputFormat.mChannelsPerFrame = 2;
 	inputFormat.mFramesPerPacket = _codec == 2 ? 352 : 480;
 	inputFormat.mBitsPerChannel = _codec == 2 ? 16 : 0;
@@ -167,25 +192,36 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 	outputFormat.mChannelsPerFrame = 2;
 	outputFormat.mBitsPerChannel = 16;
 
-	OSStatus status = AudioConverterNew(&inputFormat, &outputFormat, &_converter);
-	AirReceiverLog(@"AudioConverterNew OSStatus=%d", (int)status);
+	AudioConverterRef newConverter = NULL;
+	OSStatus status = AudioConverterNew(&inputFormat, &outputFormat, &newConverter);
+	AirReceiverLog(@"AudioConverterNew variant=%lu OSStatus=%d",
+		(unsigned long)variant, (int)status);
 	if (status != noErr) {
 		AirPlayAudioSetError(error, [NSString stringWithFormat:@"AudioConverterNew failed: %d",
 									 (int)status], status);
 		return NO;
 	}
-	const void *cookie = _codec == 2 ? AirPlayALACMagicCookie : AirPlayAACELDMagicCookie;
+	const void *cookie = _codec == 2 ? AirPlayALACMagicCookie :
+		(variant == 1 ? AirPlayAACELDESDSCookie : AirPlayAACELDMagicCookie);
 	UInt32 cookieLength = _codec == 2 ? (UInt32)sizeof(AirPlayALACMagicCookie) :
-		(UInt32)sizeof(AirPlayAACELDMagicCookie);
-	status = AudioConverterSetProperty(_converter, kAudioConverterDecompressionMagicCookie,
+		(variant == 1 ? (UInt32)sizeof(AirPlayAACELDESDSCookie) :
+		 (UInt32)sizeof(AirPlayAACELDMagicCookie));
+	status = AudioConverterSetProperty(newConverter, kAudioConverterDecompressionMagicCookie,
 									   cookieLength, cookie);
-	AirReceiverLog(@"AudioConverterSetProperty magic cookie OSStatus=%d", (int)status);
+	AirReceiverLog(@"AudioConverterSetProperty variant=%lu magic cookie OSStatus=%d",
+		(unsigned long)variant, (int)status);
 	if (status != noErr) {
+		AudioConverterDispose(newConverter);
 		AirPlayAudioSetError(error,
 							 [NSString stringWithFormat:@"AudioConverter codec cookie rejected: %d",
 							  (int)status], status);
 		return NO;
 	}
+	if (_converter) {
+		AudioConverterDispose(_converter);
+	}
+	_converter = newConverter;
+	_converterVariant = variant;
 	return YES;
 }
 
@@ -349,6 +385,13 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 		self->_noPacketTimer = nil;
 	});
 	dispatch_resume(_noPacketTimer);
+	_statsTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _ioQueue);
+	dispatch_source_set_timer(_statsTimer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
+		NSEC_PER_SEC, 100 * NSEC_PER_MSEC);
+	dispatch_source_set_event_handler(_statsTimer, ^{
+		[self logAudioStatistics];
+	});
+	dispatch_resume(_statsTimer);
 	AirReceiverLog(@"AudioToolbox receiver ready: codec %u, data UDP %u, control UDP %u",
 				   _codec, self.dataPort, self.controlPort);
 	return YES;
@@ -384,12 +427,12 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 		}
 		if (packetLength < 12 || packetLength > (ssize_t)sizeof(packet)) {
 			AirReceiverLog(@"audio: RTP packet rejected: %ld bytes", (long)packetLength);
-			AirPlayVideoDiagnosticsRecordAudioDrop();
+			[self recordAudioDrop];
 			continue;
 		}
 		if (payloadType != 96) {
-			AirReceiverLog(@"audio: unsupported RTP payload type 0x%02x", payloadType);
-			AirPlayVideoDiagnosticsRecordAudioDrop();
+			AirReceiverLog(@"Unsupported audio RTP payload type 0x%02x", payloadType);
+			[self recordAudioDrop];
 			continue;
 		}
 		uint32_t timestamp = AirPlayAudioReadUInt32BE(packet + 4);
@@ -402,7 +445,7 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 				}
 			}
 			if (duplicateTimestamp) {
-				AirPlayVideoDiagnosticsRecordAudioDrop();
+				[self recordAudioDrop];
 				continue;
 			}
 			_recentAACRTPTimestamps[_recentAACRTimestampIndex] = timestamp;
@@ -415,18 +458,18 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 		size_t payloadLength = (size_t)packetLength - 12;
 		if (payloadLength == sizeof(AirPlayAACNoDataMarker) &&
 			memcmp(packet + 12, AirPlayAACNoDataMarker, sizeof(AirPlayAACNoDataMarker)) == 0) {
-			AirPlayVideoDiagnosticsRecordAudioDrop();
+			[self recordAudioDrop];
 			continue;
 		}
 		if (_codec == 2 && payloadLength == 32) {
 			AirReceiverLog(@"audio: ignoring ALAC setup-only packet");
-			AirPlayVideoDiagnosticsRecordAudioDrop();
+			[self recordAudioDrop];
 			continue;
 		}
 		size_t decryptedLength = 0;
 		if (![self decryptAudioPayload:packet + 12 length:payloadLength
 			output:_audioDecryptBuffer outputLength:&decryptedLength] || decryptedLength == 0) {
-			AirPlayVideoDiagnosticsRecordAudioDrop();
+			[self recordAudioDrop];
 			continue;
 		}
 		uint8_t firstByte = _audioDecryptBuffer[0];
@@ -436,7 +479,7 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 		if (!validFrame) {
 			AirReceiverLog(@"audio: invalid codec %u frame prefix 0x%02x",
 						   _codec, firstByte);
-			AirPlayVideoDiagnosticsRecordAudioDrop();
+			[self recordAudioDrop];
 			continue;
 		}
 		if ((_audioPacketCount % 100) == 1) {
@@ -488,8 +531,8 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 		.length = (UInt32)compressedLength,
 		.delivered = NO
 	};
-	UInt32 outputPacketCount = 8192;
-	UInt32 outputCapacity = AirPlayAudioQueueBufferCapacity;
+	UInt32 outputPacketCount = _codec == 2 ? 352 : 480;
+	UInt32 outputCapacity = outputPacketCount * 4;
 	AudioBufferList outputBuffers;
 	outputBuffers.mNumberBuffers = 1;
 	outputBuffers.mBuffers[0].mNumberChannels = 2;
@@ -498,18 +541,33 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 	OSStatus status = AudioConverterFillComplexBuffer(_converter, AirPlayAudioInputProc,
 													  &inputContext, &outputPacketCount,
 													  &outputBuffers, NULL);
-	AirReceiverLog(@"AudioConverterFillComplexBuffer OSStatus=%d", (int)status);
-	if (status != noErr) {
+	_converterCallCount++;
+	if (status != noErr && status != kAirPlayNoMoreData) {
+		AirReceiverLog(@"AudioConverterFillComplexBuffer OSStatus=%d", (int)status);
 		AirReceiverLog(@"ERR | AudioConverterFillComplexBuffer failed: %d", (int)status);
-		AirPlayVideoDiagnosticsRecordAudioDrop();
+		[self recordAudioDrop];
 		return;
 	}
-	UInt32 outputLength = outputBuffers.mBuffers[0].mDataByteSize;
-	if (outputLength == 0) {
-		AirPlayVideoDiagnosticsRecordAudioDrop();
+	if (_converterCallCount <= 3) {
+		AirReceiverLog(@"AudioConverterFillComplexBuffer OSStatus=%d", (int)status);
+	}
+	UInt32 outputLength = outputPacketCount * 4;
+	if (outputPacketCount == 0) {
+		if (_codec == 8 && ++_aacFramesWithoutPCM >= 20) {
+			[self tryNextAACELDConverterVariant];
+		}
 		return;
 	}
+	_aacFramesWithoutPCM = 0;
 	AirPlayVideoDiagnosticsRecordAudioDecode();
+	@synchronized (self) {
+		_audioDecodedCount++;
+		_audioPCMFrameCount += outputPacketCount;
+	}
+	if (_codec == 8 && _converterVariant > 0) {
+		AirReceiverLog(@"AAC-ELD converter variant %lu produced PCM",
+			(unsigned long)_converterVariant);
+	}
 	if (outputLength > AirPlayAudioQueueBufferCapacity - _pcmAccumulatorLength) {
 		if (_pcmAccumulatorLength) [self enqueuePCMChunk:_pcmAccumulator length:_pcmAccumulatorLength];
 		_pcmAccumulatorLength = 0;
@@ -525,8 +583,27 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 	}
 }
 
+- (void)tryNextAACELDConverterVariant {
+	NSUInteger variant = _converterVariant + 1;
+	while (variant <= 2) {
+		NSError *error = nil;
+		if ([self createConverterForAACELDVariant:variant error:&error]) {
+			_aacFramesWithoutPCM = 0;
+			AirReceiverLog(@"AAC-ELD converter variant %lu selected",
+				(unsigned long)variant);
+			return;
+		}
+		AirReceiverLog(@"ERR | AAC-ELD converter variant %lu failed: %@",
+			(unsigned long)variant, error.localizedDescription ?: @"unknown error");
+		variant++;
+	}
+	_aacFramesWithoutPCM = 0;
+	_converterVariant = 2;
+}
+
 - (void)enqueuePCMChunk:(const uint8_t *)pcmBytes length:(UInt32)outputLength {
 	AudioQueueBufferRef queueBuffer = NULL;
+	OSStatus status = noErr;
 	@synchronized (self) {
 		for (UInt32 index = 0; index < AirPlayAudioQueueBufferCount; index++) {
 			if (!_audioBufferInUse[index] && _audioBuffers[index]) {
@@ -537,9 +614,9 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 		}
 	}
 	if (!queueBuffer) {
-		AirReceiverLog(@"audio: underrun; all AudioQueue buffers are busy");
-		AirPlayVideoDiagnosticsRecordAudioUnderrun();
-		AirPlayVideoDiagnosticsRecordAudioDrop();
+		AirReceiverLog(@"Audio underrun: all AudioQueue buffers are busy");
+		[self recordAudioUnderrun];
+		[self recordAudioDrop];
 		return;
 	}
 	if (outputLength > queueBuffer->mAudioDataBytesCapacity) {
@@ -554,7 +631,7 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 				}
 			}
 		}
-		AirPlayVideoDiagnosticsRecordAudioDrop();
+		[self recordAudioDrop];
 		return;
 	}
 	memcpy(queueBuffer->mAudioData, pcmBytes, outputLength);
@@ -571,7 +648,7 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 		_queuedAudioBufferCount++;
 		_queuedAudioBytes += outputLength;
 	}
-	OSStatus status = AudioQueueEnqueueBuffer(_audioQueue, queueBuffer, 0, NULL);
+	status = AudioQueueEnqueueBuffer(_audioQueue, queueBuffer, 0, NULL);
 	AirReceiverLog(@"AudioQueueEnqueueBuffer OSStatus=%d", (int)status);
 	if (status != noErr) {
 		AirReceiverLog(@"ERR | AudioQueueEnqueueBuffer failed: %d", (int)status);
@@ -581,10 +658,13 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 			if (_queuedAudioBufferCount) _queuedAudioBufferCount--;
 			if (_queuedAudioBytes >= outputLength) _queuedAudioBytes -= outputLength;
 		}
-		AirPlayVideoDiagnosticsRecordAudioDrop();
+		[self recordAudioDrop];
 		return;
 	}
 	AirPlayVideoDiagnosticsRecordAudioEnqueued();
+	@synchronized (self) {
+		_audioEnqueuedCount++;
+	}
 	BOOL shouldStart = NO;
 	UInt64 queuedBytes = 0;
 	@synchronized (self) {
@@ -592,6 +672,14 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 		queuedBytes = _queuedAudioBytes;
 	}
 	if (shouldStart) {
+		NSError *audioSessionError = nil;
+		AVAudioSession *audioSession = [AVAudioSession sharedInstance];
+		if (![audioSession setCategory:AVAudioSessionCategoryPlayback error:&audioSessionError] ||
+			![audioSession setActive:YES error:&audioSessionError]) {
+			AirReceiverLog(@"ERR | AVAudioSession activation before AudioQueueStart failed: %@",
+				audioSessionError.localizedDescription ?: @"unknown error");
+			return;
+		}
 		status = AudioQueueStart(_audioQueue, NULL);
 		AirReceiverLog(@"AudioQueueStart after %.0fms prebuffer OSStatus=%d",
 			(double)queuedBytes * 1000.0 / (44100.0 * 4.0), (int)status);
@@ -619,9 +707,38 @@ static void AirPlayAudioQueueOutputCallback(void *userData, AudioQueueRef queue,
 		}
 	}
 	if (underrun) {
-		AirReceiverLog(@"audio: underrun; AudioQueue drained before another PCM buffer was ready");
-		AirPlayVideoDiagnosticsRecordAudioUnderrun();
+		AirReceiverLog(@"Audio underrun: AudioQueue drained before another PCM buffer was ready");
+		[self recordAudioUnderrun];
 	}
+}
+
+- (void)recordAudioDrop {
+	@synchronized (self) {
+		_audioDropCount++;
+	}
+	AirPlayVideoDiagnosticsRecordAudioDrop();
+}
+
+- (void)recordAudioUnderrun {
+	@synchronized (self) {
+		_audioUnderrunCount++;
+	}
+	AirPlayVideoDiagnosticsRecordAudioUnderrun();
+}
+
+- (void)logAudioStatistics {
+	uint64_t rx = 0, decoded = 0, pcmFrames = 0, enqueued = 0, underrun = 0, drop = 0;
+	@synchronized (self) {
+		rx = _audioPacketCount;
+		decoded = _audioDecodedCount;
+		pcmFrames = _audioPCMFrameCount;
+		enqueued = _audioEnqueuedCount;
+		underrun = _audioUnderrunCount;
+		drop = _audioDropCount;
+	}
+	AirReceiverLog(@"audio: rx=%llu decoded=%llu pcmFrames=%llu enqueued=%llu underrun=%llu drop=%llu",
+		(unsigned long long)rx, (unsigned long long)decoded, (unsigned long long)pcmFrames,
+		(unsigned long long)enqueued, (unsigned long long)underrun, (unsigned long long)drop);
 }
 
 - (void)setVolumeDecibels:(float)volume {

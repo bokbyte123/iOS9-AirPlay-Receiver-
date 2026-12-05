@@ -253,11 +253,10 @@
 		NSString *idrWaitText = [stats[@"needsIDR"] boolValue]
 			? [NSString stringWithFormat:@"YES %.0fms", [stats[@"idrWaitMs"] doubleValue]] : @"no";
 		self.videoStatsLabel.text = [NSString stringWithFormat:
-			@"in %@ out %@ | %@kbps | %@ %@ p%@/l%@ | lat %.0f/%.0fms | q%@ d%@ | main %.0f fb %@s\nIDR %@ / %@ms age %@ms | needsIDR %@ | aud %@/%@/%@/%@/%@",
+			@"in %@ out %@ | %@kbps | %@ %@ p%@/l%@ | lat %.0f/%.0fms | q%@ d%@\nIDR %@ / %@ms age %@ms | needsIDR %@ | aud %@/%@/%@/%@/%@",
 			stats[@"inFPS"], stats[@"outFPS"], stats[@"kbps"], dimensions, profileName,
 			stats[@"profile"], stats[@"level"], [stats[@"latAvg"] doubleValue],
 			[stats[@"latMax"] doubleValue], stats[@"queue"], stats[@"drop"],
-			[stats[@"mainStall"] doubleValue], feedbackText,
 			stats[@"idrCount"], idrIntervalText, idrAgeText, idrWaitText,
 			stats[@"audioRx"], stats[@"audioDecoded"], stats[@"audioEnqueued"],
 			stats[@"audioUnderrun"], stats[@"audioDrop"]];
