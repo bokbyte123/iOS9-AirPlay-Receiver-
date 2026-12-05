@@ -891,8 +891,10 @@ static BOOL AirPlayStringsEqual(const char *left, const char *right) {
 				}
 				AirReceiverLog(@"TEARDOWN success: mirror stopped=%@, audio stopped=%@",
 					stopMirror ? @"yes" : @"no", stopAudio ? @"yes" : @"no");
-				keepAlive = infoHoldUntil &&
-					[[NSDate date] compare:infoHoldUntil] == NSOrderedAscending;
+				keepAlive = !stopMirror;
+				if (keepAlive) {
+					AirReceiverLog(@"TEARDOWN partial: session kept");
+				}
 				[self sendStatus:200 reason:@"OK" protocol:responseProtocol cseq:cseq
 					extraHeader:nil contentType:nil body:nil keepAlive:keepAlive logHex:NO
 					toSocket:clientSocket];
