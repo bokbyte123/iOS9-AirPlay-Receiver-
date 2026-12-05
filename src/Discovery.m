@@ -131,6 +131,8 @@ static void AirReceiverLogAirPlayTXTComparison(NSData *advertisedTXT, NSData *in
 @property (nonatomic, strong) dispatch_queue_t queue;
 @property (nonatomic, strong) dispatch_source_t airplaySource;
 @property (nonatomic, strong) dispatch_source_t raopSource;
+@property (nonatomic, assign) NSTimeInterval retryDelay;
+@property (nonatomic, assign) BOOL stopped;
 @end
 
 static void AirReceiverDNSServiceCallback(DNSServiceRef serviceRef,
@@ -266,9 +268,11 @@ static void AirReceiverDNSServiceCallback(DNSServiceRef serviceRef,
 }
 
 - (void)start {
-	if (self.airplayRef || self.raopRef) {
+	if (self.queue || self.airplayRef || self.raopRef) {
 		return;
 	}
+	self.stopped = NO;
+	self.retryDelay = 2.0;
 	self.queue = dispatch_queue_create("com.user.airreceiver9.discovery", DISPATCH_QUEUE_SERIAL);
 	dispatch_async(self.queue, ^{
 		[self registerServices];
@@ -288,9 +292,12 @@ static void AirReceiverDNSServiceCallback(DNSServiceRef serviceRef,
 		return nil;
 	}
 	dispatch_source_set_event_handler(source, ^{
+		if (serviceRef != self.airplayRef && serviceRef != self.raopRef) {
+			return;
+		}
 		DNSServiceErrorType error = DNSServiceProcessResult(serviceRef);
 		if (error != kDNSServiceErr_NoError) {
-			AirReceiverLog(@"DNSServiceProcessResult failed: %d", error);
+			[self scheduleRegistrationRetryForError:error];
 		}
 	});
 	dispatch_resume(source);
@@ -314,9 +321,15 @@ static void AirReceiverDNSServiceCallback(DNSServiceRef serviceRef,
 	if (error != kDNSServiceErr_NoError) {
 		_airplayRef = NULL;
 		AirReceiverLog(@"AirPlay DNS-SD registration failed: %d", error);
+		[self scheduleRegistrationRetryForError:error];
 		return;
 	}
 	self.airplaySource = [self sourceForService:self.airplayRef];
+	if (!self.airplaySource) {
+		[self stopServices];
+		[self scheduleRegistrationRetryForError:kDNSServiceErr_ServiceNotRunning];
+		return;
+	}
 
 	NSData *raopTXT = [Discovery raopTXTRecordData];
 	if (!raopTXT) {
@@ -335,10 +348,34 @@ static void AirReceiverDNSServiceCallback(DNSServiceRef serviceRef,
 		_raopRef = NULL;
 		AirReceiverLog(@"RAOP DNS-SD registration failed: %d", error);
 		[self stopServices];
+		[self scheduleRegistrationRetryForError:error];
 		return;
 	}
 	self.raopSource = [self sourceForService:self.raopRef];
+	if (!self.raopSource) {
+		[self stopServices];
+		[self scheduleRegistrationRetryForError:kDNSServiceErr_ServiceNotRunning];
+		return;
+	}
+	self.retryDelay = 2.0;
+	AirReceiverLog(@"DNS-SD services registered successfully");
 	AirReceiverLog(@"Advertising %@ on _airplay._tcp and _raop._tcp port 7000", [Discovery displayName]);
+}
+
+- (void)scheduleRegistrationRetryForError:(DNSServiceErrorType)error {
+	[self stopServices];
+	if (self.stopped || !self.queue) {
+		return;
+	}
+	NSTimeInterval delay = self.retryDelay > 0 ? self.retryDelay : 2.0;
+	AirReceiverLog(@"DNS-SD error %d; retrying registration in %.0fs", error, delay);
+	self.retryDelay = MIN(delay * 2.0, 30.0);
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+				   self.queue, ^{
+		if (!self.stopped && !self.airplayRef && !self.raopRef) {
+			[self registerServices];
+		}
+	});
 }
 
 - (void)stop {
@@ -346,6 +383,7 @@ static void AirReceiverDNSServiceCallback(DNSServiceRef serviceRef,
 		return;
 	}
 	dispatch_sync(self.queue, ^{
+		self.stopped = YES;
 		[self stopServices];
 	});
 	self.queue = nil;
